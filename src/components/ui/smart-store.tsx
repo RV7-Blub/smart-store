@@ -15,6 +15,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, MotionConfig, animate, motion, useMotionValue, useReducedMotion, useSpring } from "motion/react";
@@ -38,6 +39,9 @@ import {
   Minimize2,
   Minus,
   Moon,
+  Package,
+  PackagePlus,
+  Pencil,
   Plus,
   QrCode,
   Receipt,
@@ -48,6 +52,7 @@ import {
   Store,
   Sun,
   Trash2,
+  TriangleAlert,
   Users,
   X,
   type LucideIcon,
@@ -56,7 +61,7 @@ import {
 /* ------------------------------------------------------------------ types */
 
 type FullView = "contacts" | "activities";
-type View = "kasir" | "home" | "pipeline" | "reports" | "settings" | FullView;
+type View = "kasir" | "stok" | "home" | "pipeline" | "reports" | "settings" | FullView;
 type ThemePick = Theme | "system";
 type PresetId = "petrol" | "indigo" | "berry" | "ochre";
 type AccentId = PresetId | "custom";
@@ -131,6 +136,22 @@ interface Product {
   /** Harga modal, dipakai untuk menghitung laba. */
   cost: number;
   stock: number;
+  /** Stok minimum: di bawah atau sama dengan angka ini barang dianggap menipis. */
+  min: number;
+}
+
+type StockLevel = "aman" | "menipis" | "habis";
+const levelOf = (p: Product): StockLevel => (p.stock <= 0 ? "habis" : p.stock <= p.min ? "menipis" : "aman");
+
+interface StockAlerts {
+  /** Peringatan saat stok ≤ stok minimum. */
+  low: boolean;
+  /** Peringatan saat stok habis. */
+  out: boolean;
+  /** Munculkan pemberitahuan sesaat setelah transaksi membuat stok menipis/habis. */
+  onSale: boolean;
+  /** Stok minimum bawaan untuk barang baru. */
+  defaultMin: number;
 }
 
 interface SaleLine {
@@ -168,25 +189,24 @@ const METHODS: { v: PayMethod; label: string; icon: LucideIcon }[] = [
   { v: "qris", label: "QRIS", icon: QrCode },
   { v: "transfer", label: "Transfer", icon: Landmark },
 ];
-const LOW_STOCK = 5;
 
 const SEED_PRODUCTS: Product[] = [
-  { id: "p1", name: "Indomie Goreng", unit: "bungkus", cat: "makanan", price: 3500, cost: 2800, stock: 48 },
-  { id: "p2", name: "Beras Premium 5 kg", unit: "karung", cat: "sembako", price: 72000, cost: 65000, stock: 14 },
-  { id: "p3", name: "Minyak Goreng 1 L", unit: "botol", cat: "sembako", price: 18000, cost: 15500, stock: 22 },
-  { id: "p4", name: "Gula Pasir 1 kg", unit: "pak", cat: "sembako", price: 17500, cost: 15000, stock: 19 },
-  { id: "p5", name: "Telur Ayam 1 kg", unit: "kg", cat: "sembako", price: 29000, cost: 26000, stock: 9 },
-  { id: "p6", name: "Kopi Sachet", unit: "sachet", cat: "minuman", price: 1500, cost: 1100, stock: 120 },
-  { id: "p7", name: "Teh Botol 450 ml", unit: "botol", cat: "minuman", price: 5000, cost: 3800, stock: 36 },
-  { id: "p8", name: "Air Mineral 600 ml", unit: "botol", cat: "minuman", price: 4000, cost: 2700, stock: 60 },
-  { id: "p9", name: "Susu UHT 250 ml", unit: "kotak", cat: "minuman", price: 7000, cost: 5600, stock: 4 },
-  { id: "p10", name: "Roti Tawar", unit: "bungkus", cat: "makanan", price: 16000, cost: 13000, stock: 6 },
-  { id: "p11", name: "Sabun Mandi", unit: "batang", cat: "rumah", price: 4500, cost: 3500, stock: 30 },
-  { id: "p12", name: "Sampo Sachet", unit: "sachet", cat: "rumah", price: 1000, cost: 700, stock: 0 },
-  { id: "p13", name: "Pasta Gigi 190 g", unit: "tube", cat: "rumah", price: 12000, cost: 9500, stock: 11 },
-  { id: "p14", name: "Deterjen 800 g", unit: "pak", cat: "rumah", price: 21000, cost: 17500, stock: 3 },
-  { id: "p15", name: "Keripik Singkong", unit: "bungkus", cat: "makanan", price: 8000, cost: 6000, stock: 25 },
-  { id: "p16", name: "Biskuit Kelapa", unit: "bungkus", cat: "makanan", price: 9500, cost: 7400, stock: 17 },
+  { id: "p1", name: "Indomie Goreng", unit: "bungkus", cat: "makanan", price: 3500, cost: 2800, stock: 48, min: 20 },
+  { id: "p2", name: "Beras Premium 5 kg", unit: "karung", cat: "sembako", price: 72000, cost: 65000, stock: 14, min: 5 },
+  { id: "p3", name: "Minyak Goreng 1 L", unit: "botol", cat: "sembako", price: 18000, cost: 15500, stock: 22, min: 8 },
+  { id: "p4", name: "Gula Pasir 1 kg", unit: "pak", cat: "sembako", price: 17500, cost: 15000, stock: 19, min: 8 },
+  { id: "p5", name: "Telur Ayam 1 kg", unit: "kg", cat: "sembako", price: 29000, cost: 26000, stock: 9, min: 10 },
+  { id: "p6", name: "Kopi Sachet", unit: "sachet", cat: "minuman", price: 1500, cost: 1100, stock: 120, min: 30 },
+  { id: "p7", name: "Teh Botol 450 ml", unit: "botol", cat: "minuman", price: 5000, cost: 3800, stock: 36, min: 12 },
+  { id: "p8", name: "Air Mineral 600 ml", unit: "botol", cat: "minuman", price: 4000, cost: 2700, stock: 60, min: 24 },
+  { id: "p9", name: "Susu UHT 250 ml", unit: "kotak", cat: "minuman", price: 7000, cost: 5600, stock: 4, min: 6 },
+  { id: "p10", name: "Roti Tawar", unit: "bungkus", cat: "makanan", price: 16000, cost: 13000, stock: 6, min: 5 },
+  { id: "p11", name: "Sabun Mandi", unit: "batang", cat: "rumah", price: 4500, cost: 3500, stock: 30, min: 10 },
+  { id: "p12", name: "Sampo Sachet", unit: "sachet", cat: "rumah", price: 1000, cost: 700, stock: 0, min: 20 },
+  { id: "p13", name: "Pasta Gigi 190 g", unit: "tube", cat: "rumah", price: 12000, cost: 9500, stock: 11, min: 5 },
+  { id: "p14", name: "Deterjen 800 g", unit: "pak", cat: "rumah", price: 21000, cost: 17500, stock: 3, min: 5 },
+  { id: "p15", name: "Keripik Singkong", unit: "bungkus", cat: "makanan", price: 8000, cost: 6000, stock: 25, min: 8 },
+  { id: "p16", name: "Biskuit Kelapa", unit: "bungkus", cat: "makanan", price: 9500, cost: 7400, stock: 17, min: 6 },
 ];
 
 /** Transaksi yang sudah terjadi hari ini: [menit yang lalu, metode, [produk, jumlah][]]. */
@@ -673,7 +693,7 @@ function KasirView({
   ctx: Ctx;
   products: Product[];
   sales: Sale[];
-  onCheckout: (lines: SaleLine[], method: PayMethod) => Sale;
+  onCheckout: (lines: SaleLine[], method: PayMethod) => { sale: Sale; warn: string | null };
   /** Mode kasir: satu layar penuh hanya untuk transaksi (tanpa ringkasan & kartu manajemen). */
   pos?: boolean;
   onPos?: () => void;
@@ -701,7 +721,7 @@ function KasirView({
   const omzet = sales.reduce((a, s) => a + s.total, 0);
   const laba = sales.reduce((a, s) => a + s.lines.reduce((b, l) => b + (l.price - l.cost) * l.qty, 0), 0);
   const items = sales.reduce((a, s) => a + s.lines.reduce((b, l) => b + l.qty, 0), 0);
-  const low = products.filter((p) => p.stock <= LOW_STOCK).sort((a, b) => a.stock - b.stock);
+  const low = products.filter((p) => levelOf(p) !== "aman").sort((a, b) => a.stock - a.min - (b.stock - b.min));
   const recent = [...sales].reverse().slice(0, 5);
 
   const add = (p: Product) => {
@@ -725,11 +745,11 @@ function KasirView({
   };
   const pay = () => {
     if (!canPay) return;
-    const sale = onCheckout(
+    const { sale, warn } = onCheckout(
       lines.map((l) => lineOf(l.p, l.qty)),
       method,
     );
-    ctx.toast(`Transaksi #${pad3(sale.no)} berhasil · ${rp(sale.total)}${method === "tunai" && change > 0 ? ` · kembali ${rp(change)}` : ""}`);
+    ctx.toast(`Transaksi #${pad3(sale.no)} berhasil · ${rp(sale.total)}${method === "tunai" && change > 0 ? ` · kembali ${rp(change)}` : ""}${warn ? `. ⚠ ${warn}` : ""}`);
     clear();
   };
 
@@ -819,7 +839,7 @@ function KasirView({
                     </span>
                     <span className="mt-auto flex flex-wrap items-end justify-between gap-1.5">
                       <span className="text-[15.5px] font-extrabold tracking-[-0.02em]">{rp(p.price)}</span>
-                      {out ? <Pill tone="rose">Habis</Pill> : left <= LOW_STOCK ? <Pill tone="amber">Sisa {left}</Pill> : <span className="text-xs font-semibold text-muted-foreground">Stok {left}</span>}
+                      {out ? <Pill tone="rose">Habis</Pill> : left <= p.min ? <Pill tone="amber">Sisa {left}</Pill> : <span className="text-xs font-semibold text-muted-foreground">Stok {left}</span>}
                     </span>
                   </motion.button>
                 </motion.li>
@@ -876,7 +896,12 @@ function KasirView({
                 </h2>
                 <Pill tone={low.length ? "amber" : "good"}>{low.length ? `${low.length} produk` : "Aman"}</Pill>
               </div>
-              <p className="mt-1 text-[13px] text-muted-foreground">Sisa {LOW_STOCK} atau kurang, saatnya restock.</p>
+              <p className="mt-1 text-[13px] text-muted-foreground">
+                Sudah di bawah stok minimum.{" "}
+                <button type="button" className={LINK_BTN} onClick={() => ctx.go("stok")}>
+                  Kelola stok
+                </button>
+              </p>
               <ul className="mt-3 grid gap-2">
                 {low.map((p) => (
                   <li key={p.id} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 rounded-xl bg-muted px-2.5 py-2">
@@ -954,7 +979,7 @@ function KasirView({
                           value={qty}
                           onChange={(e) => setQty(p, Math.floor(Number(e.target.value) || 0))}
                           aria-label={`Jumlah ${p.name}`}
-                          className="hd-field hd-num !h-9 w-14 !px-1 text-center font-extrabold"
+                          className="hd-field hd-num !h-9 !w-14 !px-1 text-center font-extrabold"
                         />
                         <button
                           type="button"
@@ -1083,6 +1108,567 @@ function KasirView({
         )}
       </AnimatePresence>
     </div>
+  );
+}
+
+/* ============================================================ STOK BARANG */
+
+type StockFilter = "all" | "menipis" | "habis";
+type ProductDraft = Omit<Product, "id">;
+
+const LEVEL_PILL: Record<StockLevel, { tone: "good" | "amber" | "rose"; label: string }> = {
+  aman: { tone: "good", label: "Aman" },
+  menipis: { tone: "amber", label: "Menipis" },
+  habis: { tone: "rose", label: "Habis" },
+};
+const LEVEL_RANK: Record<StockLevel, number> = { habis: 0, menipis: 1, aman: 2 };
+const catLabel = (c: Cat) => CATS.find((x) => x.v === c)?.label ?? c;
+/** Saran jumlah pesan: isi kembali sampai dua kali stok minimum. */
+const suggestOrder = (p: Product) => Math.max(p.min * 2 - p.stock, p.min, 1);
+const marginPct = (price: number, cost: number) => (price > 0 ? Math.round(((price - cost) / price) * 100) : 0);
+
+function Switch({ on, label, onChange }: { on: boolean; label: string; onChange: (on: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      onClick={() => onChange(!on)}
+      className={`relative h-[30px] w-[50px] flex-none rounded-full transition-colors duration-[250ms] ${on ? "bg-[var(--hd-a700)]" : "bg-[var(--hd-hair-strong)]"}`}
+    >
+      <span
+        aria-hidden="true"
+        className="absolute left-[3px] top-[3px] h-6 w-6 rounded-full bg-white shadow-[0_2px_6px_rgb(0_0_0/.25)] transition-transform duration-[350ms] ease-[cubic-bezier(.22,1,.36,1)]"
+        style={{ transform: on ? "translateX(20px)" : "none" }}
+      />
+    </button>
+  );
+}
+
+function StokView({
+  ctx,
+  products,
+  alerts,
+  onAlerts,
+  onAdd,
+  onEdit,
+  onRestock,
+}: {
+  ctx: Ctx;
+  products: Product[];
+  alerts: StockAlerts;
+  onAlerts: (a: StockAlerts) => void;
+  onAdd: () => void;
+  onEdit: (p: Product) => void;
+  onRestock: (p: Product) => void;
+}) {
+  const uid = useId();
+  const [filter, setFilter] = useState<StockFilter>("all");
+  const [cat, setCat] = useState<CatFilter>("all");
+  const q = ctx.query.trim().toLowerCase();
+
+  const out = products.filter((p) => levelOf(p) === "habis");
+  const low = products.filter((p) => levelOf(p) === "menipis");
+  const value = products.reduce((a, p) => a + p.stock * p.cost, 0);
+  const warnOut = alerts.out ? out.length : 0;
+  const warnLow = alerts.low ? low.length : 0;
+  const need = [...(alerts.out ? out : []), ...(alerts.low ? low : [])];
+
+  const shown = products
+    .filter((p) => (filter === "all" || levelOf(p) === filter) && (cat === "all" || p.cat === cat) && (!q || p.name.toLowerCase().includes(q)))
+    .sort((a, b) => LEVEL_RANK[levelOf(a)] - LEVEL_RANK[levelOf(b)]);
+
+  const kpis = [
+    { label: "Jumlah barang", value: products.length, fmt: (v: number) => `${Math.round(v)}` },
+    { label: "Nilai stok (modal)", value, fmt: rp },
+    { label: "Stok menipis", value: low.length, fmt: (v: number) => `${Math.round(v)}` },
+    { label: "Stok habis", value: out.length, fmt: (v: number) => `${Math.round(v)}` },
+  ];
+
+  const setA = (patch: Partial<StockAlerts>) => onAlerts({ ...alerts, ...patch });
+  const ALERT_ROWS: { id: "low" | "out" | "onSale"; label: string; sub: string }[] = [
+    { id: "low", label: "Peringatan stok menipis", sub: "Saat stok sama dengan atau di bawah stok minimum barang." },
+    { id: "out", label: "Peringatan stok habis", sub: "Saat stok barang tinggal 0." },
+    { id: "onSale", label: "Beri tahu saat transaksi", sub: "Muncul di kasir begitu penjualan membuat stok menipis atau habis." },
+  ];
+
+  return (
+    <>
+      <PageHead eyebrow="Gudang" title="Stok barang" sub="Tambah barang, atur harga, dan stok minimum. Peringatan muncul saat stok menipis atau habis.">
+        <button type="button" onClick={onAdd} className={BTN_PRIMARY}>
+          <PackagePlus className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" />
+          Tambah barang
+        </button>
+      </PageHead>
+
+      <AnimatePresence initial={false}>
+        {warnOut + warnLow > 0 && (
+          <motion.div
+            key="warn"
+            role="status"
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.35, ease: EASE }}
+            className={`mb-3.5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] px-4 py-3 text-[14px] ${
+              warnOut
+                ? "bg-[color-mix(in_srgb,var(--hd-rose)_12%,var(--card))] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--hd-rose)_45%,transparent)]"
+                : "bg-[color-mix(in_srgb,var(--hd-amber)_12%,var(--card))] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--hd-amber)_45%,transparent)]"
+            }`}
+          >
+            <TriangleAlert className={`h-5 w-5 flex-none ${warnOut ? "text-[var(--hd-rose)]" : "text-[var(--hd-amber)]"}`} strokeWidth={2} aria-hidden="true" />
+            <p className="min-w-0 flex-1">
+              {warnOut > 0 && <b className="font-extrabold">{warnOut} barang habis</b>}
+              {warnOut > 0 && warnLow > 0 && " dan "}
+              {warnLow > 0 && <b className="font-extrabold">{warnLow} barang menipis</b>}
+              <span className="text-muted-foreground">. Segera restock supaya tidak kehilangan penjualan.</span>
+            </p>
+            <button type="button" className={LINK_BTN} onClick={() => setFilter(warnOut ? "habis" : "menipis")}>
+              Tampilkan
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <ul className="mb-3.5 grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+        {kpis.map((k, i) => (
+          <motion.li key={k.label} {...land(i)} className="hd-card !p-4">
+            <p className="text-[13px] font-semibold text-muted-foreground">{k.label}</p>
+            <p className="mt-1.5 truncate text-[clamp(20px,2vw,26px)] font-extrabold leading-tight tracking-[-0.035em]">
+              <Num value={k.value} fmt={k.fmt} duration={0.9} />
+            </p>
+          </motion.li>
+        ))}
+      </ul>
+
+      <div className="grid items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_380px]">
+        {/* ---- daftar barang ---- */}
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-3.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+            <Seg
+              id={`${uid}-lvl`}
+              label="Status stok"
+              value={filter}
+              onChange={setFilter}
+              options={[
+                { v: "all", label: "Semua" },
+                { v: "menipis", label: `Menipis · ${low.length}` },
+                { v: "habis", label: `Habis · ${out.length}` },
+              ]}
+            />
+            <Seg id={`${uid}-cat`} label="Kategori" value={cat} onChange={setCat} options={CATS} />
+          </div>
+
+          <motion.article {...land(4)} className="hd-card !p-0" aria-label="Daftar barang">
+            <div className="hidden grid-cols-[minmax(0,2.2fr)_minmax(0,1fr)_minmax(0,1.1fr)_minmax(0,1.5fr)_auto] gap-4 border-b border-border px-5 py-3 text-xs font-bold uppercase tracking-[0.06em] text-[var(--hd-faint)] md:grid">
+              <span>Barang</span>
+              <span>Harga jual</span>
+              <span>Modal · margin</span>
+              <span>Stok / minimum</span>
+              <span className="w-[156px] text-right">Aksi</span>
+            </div>
+            <ul>
+              {shown.map((p, i) => {
+                const lv = levelOf(p);
+                const fill = Math.min(1, p.stock / Math.max(1, p.min * 3));
+                const m = marginPct(p.price, p.cost);
+                return (
+                  <li
+                    key={p.id}
+                    className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2.5 px-4 py-3.5 md:grid-cols-[minmax(0,2.2fr)_minmax(0,1fr)_minmax(0,1.1fr)_minmax(0,1.5fr)_auto] md:px-5 ${i ? "border-t border-border" : ""}`}
+                  >
+                    <span className="flex min-w-0 items-center gap-3 md:col-start-1 md:row-start-1">
+                      <CoMark co={productMark(p)} size={34} />
+                      <span className="min-w-0">
+                        <span className="block truncate text-[14.5px] font-bold">{p.name}</span>
+                        <span className="block truncate text-xs text-[var(--hd-faint)]">
+                          {catLabel(p.cat)} · per {p.unit}
+                        </span>
+                      </span>
+                    </span>
+
+                    <span className="flex items-center justify-end gap-1 md:col-start-5 md:row-start-1 md:w-[156px]">
+                      <Pill tone={LEVEL_PILL[lv].tone}>{LEVEL_PILL[lv].label}</Pill>
+                      <button type="button" onClick={() => onRestock(p)} className={ICON_BTN} aria-label={`Stok masuk ${p.name}`} title="Stok masuk">
+                        <Plus className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" />
+                      </button>
+                      <button type="button" onClick={() => onEdit(p)} className={ICON_BTN} aria-label={`Edit ${p.name}`} title="Edit barang & harga">
+                        <Pencil className="h-[17px] w-[17px]" strokeWidth={1.9} aria-hidden="true" />
+                      </button>
+                    </span>
+
+                    <span className="col-span-2 grid grid-cols-3 gap-3 md:contents">
+                      <span className="md:col-start-2 md:row-start-1">
+                        <span className="block text-[11px] font-bold uppercase tracking-[0.06em] text-[var(--hd-faint)] md:hidden">Harga</span>
+                        <span className="text-[14.5px] font-extrabold">{rp(p.price)}</span>
+                      </span>
+                      <span className="md:col-start-3 md:row-start-1">
+                        <span className="block text-[11px] font-bold uppercase tracking-[0.06em] text-[var(--hd-faint)] md:hidden">Modal</span>
+                        <span className="text-sm font-semibold">{rp(p.cost)}</span>{" "}
+                        <span className={`text-xs font-bold ${m < 0 ? "text-[var(--hd-rose)]" : "text-[var(--hd-good)]"}`}>{m}%</span>
+                      </span>
+                      <span className="min-w-0 md:col-start-4 md:row-start-1">
+                        <span className="block text-[11px] font-bold uppercase tracking-[0.06em] text-[var(--hd-faint)] md:hidden">Stok</span>
+                        <span className="text-sm">
+                          <b className="font-extrabold">{p.stock}</b> <span className="text-[var(--hd-faint)]">/ min {p.min}</span>
+                        </span>
+                        <span className="mt-1.5 block h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                          <motion.span
+                            className={`block h-full rounded-full ${lv === "aman" ? "bg-[var(--hd-good)]" : lv === "menipis" ? "bg-[var(--hd-amber)]" : "bg-[var(--hd-rose)]"}`}
+                            initial={false}
+                            animate={{ width: `${Math.max(lv === "habis" ? 0 : 4, fill * 100)}%` }}
+                            transition={{ duration: 0.5, ease: EASE }}
+                          />
+                        </span>
+                      </span>
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+            {shown.length === 0 && (
+              <p className="px-5 py-8 text-center text-[13.5px] text-[var(--hd-faint)]">
+                {q ? `Tidak ada barang yang cocok dengan “${ctx.query}”.` : filter === "all" ? "Belum ada barang. Tambahkan barang pertama." : "Tidak ada barang dengan status ini."}
+              </p>
+            )}
+          </motion.article>
+        </div>
+
+        {/* ---- peringatan ---- */}
+        <div className="grid min-w-0 content-start items-start gap-3.5 md:grid-cols-2 xl:sticky xl:top-0 xl:grid-cols-1">
+          <motion.article {...land(2)} className="hd-card" aria-labelledby={`${uid}-alert`}>
+            <h2 id={`${uid}-alert`} className={CARD_TITLE}>
+              Peringatan stok
+            </h2>
+            <span className={CARD_SUB}>Tampil di lonceng notifikasi, menu Stok, dan kasir.</span>
+            <ul className="mt-2 grid">
+              {ALERT_ROWS.map((r, i) => (
+                <li key={r.id} className={`flex items-center justify-between gap-4 py-3 ${i ? "border-t border-border" : ""}`}>
+                  <span className="min-w-0">
+                    <b className="block text-[14px] font-bold">{r.label}</b>
+                    <span className={CARD_SUB}>{r.sub}</span>
+                  </span>
+                  <Switch on={alerts[r.id]} label={r.label} onChange={(on) => setA({ [r.id]: on })} />
+                </li>
+              ))}
+              <li className="flex items-center justify-between gap-4 border-t border-border pt-3">
+                <label htmlFor={`${uid}-defmin`} className="min-w-0">
+                  <b className="block text-[14px] font-bold">Stok minimum bawaan</b>
+                  <span className={CARD_SUB}>Dipakai untuk barang baru, bisa diubah per barang.</span>
+                </label>
+                <span className="flex flex-none items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setA({ defaultMin: Math.max(0, alerts.defaultMin - 1) })}
+                    aria-label="Kurangi stok minimum bawaan"
+                    className="grid h-9 w-9 place-items-center rounded-[9px] bg-muted hover:bg-[var(--hd-hair-strong)]"
+                  >
+                    <Minus className="h-4 w-4" strokeWidth={2.2} aria-hidden="true" />
+                  </button>
+                  <input
+                    id={`${uid}-defmin`}
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    value={alerts.defaultMin}
+                    onChange={(e) => setA({ defaultMin: Math.max(0, Math.floor(Number(e.target.value) || 0)) })}
+                    className="hd-field hd-num !h-9 !w-14 !px-1 text-center font-extrabold"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setA({ defaultMin: alerts.defaultMin + 1 })}
+                    aria-label="Tambah stok minimum bawaan"
+                    className="grid h-9 w-9 place-items-center rounded-[9px] bg-muted hover:bg-[var(--hd-hair-strong)]"
+                  >
+                    <Plus className="h-4 w-4" strokeWidth={2.2} aria-hidden="true" />
+                  </button>
+                </span>
+              </li>
+            </ul>
+          </motion.article>
+
+          <motion.article {...land(3)} className="hd-card" aria-labelledby={`${uid}-need`}>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id={`${uid}-need`} className={CARD_TITLE}>
+                  Perlu restock
+                </h2>
+                <span className={CARD_SUB}>Saran pesan: isi sampai 2× stok minimum.</span>
+              </div>
+              <Pill tone={need.length ? (warnOut ? "rose" : "amber") : "good"}>{need.length ? `${need.length} barang` : "Aman"}</Pill>
+            </div>
+            <ul className="mt-3 grid gap-2">
+              {need.map((p) => (
+                <li key={p.id} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 rounded-xl bg-muted py-2 pl-2.5 pr-1.5">
+                  <CoMark co={productMark(p)} size={28} />
+                  <span className="min-w-0">
+                    <span className="block truncate text-[13.5px] font-bold">{p.name}</span>
+                    <span className="block truncate text-xs text-muted-foreground">
+                      {p.stock === 0 ? "Habis" : `Sisa ${p.stock}`} · min {p.min} · pesan {suggestOrder(p)} {p.unit}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onRestock(p)}
+                    aria-label={`Stok masuk ${p.name}`}
+                    className="h-8 rounded-[9px] bg-card px-2.5 text-[12.5px] font-bold shadow-[inset_0_0_0_1px_var(--hd-hair-strong)] hover:bg-[var(--hd-soft)]"
+                  >
+                    + Stok
+                  </button>
+                </li>
+              ))}
+              {need.length === 0 && (
+                <li className="text-[13.5px] text-[var(--hd-faint)]">{alerts.low || alerts.out ? "Semua stok di atas minimum." : "Peringatan stok sedang dimatikan."}</li>
+              )}
+            </ul>
+          </motion.article>
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** Kerangka dialog: latar gelap, Esc untuk menutup, fokus tetap di dalam dialog. */
+function Modal({ open, onClose, title, children, focusRef }: { open: boolean; onClose: () => void; title: string; children: ReactNode; focusRef?: RefObject<HTMLInputElement | null> }) {
+  const uid = useId();
+  const boxRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const t = setTimeout(() => (focusRef?.current ?? boxRef.current?.querySelector<HTMLElement>("input,select,button"))?.focus(), 30);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+      if (e.key === "Tab" && boxRef.current) {
+        const f = [...boxRef.current.querySelectorAll<HTMLElement>("input,select,button")];
+        const a = f[0];
+        const b = f[f.length - 1];
+        if (e.shiftKey && document.activeElement === a) {
+          e.preventDefault();
+          b?.focus();
+        } else if (!e.shiftKey && document.activeElement === b) {
+          e.preventDefault();
+          a?.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open, onClose, focusRef]);
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.div className="fixed inset-0 z-[80] grid place-items-center overflow-y-auto p-4" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }}>
+          <button type="button" tabIndex={-1} aria-label="Tutup" className="fixed inset-0 cursor-default bg-[var(--hd-scrim)] backdrop-blur-[3px]" onClick={onClose} />
+          <motion.div
+            ref={boxRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={`${uid}-t`}
+            className="relative w-[min(500px,100%)] rounded-[18px] bg-card text-foreground shadow-[0_0_0_1px_var(--border),0_30px_80px_-20px_rgb(0_0_0/.45)]"
+            initial={{ opacity: 0, y: 14, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 8, scale: 0.98 }}
+            transition={{ duration: 0.35, ease: EASE }}
+          >
+            <div className="grid gap-3.5 p-6">
+              <h2 id={`${uid}-t`} className="text-xl font-extrabold tracking-[-0.035em]">
+                {title}
+              </h2>
+              {children}
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+const FIELD_LABEL = "grid gap-1.5 text-[13px] font-bold text-muted-foreground";
+
+function ProductDialog({
+  open,
+  product,
+  defaultMin,
+  onClose,
+  onSave,
+  onDelete,
+}: {
+  open: boolean;
+  /** null: tambah barang baru. */
+  product: Product | null;
+  defaultMin: number;
+  onClose: () => void;
+  onSave: (d: ProductDraft) => void;
+  onDelete: () => void;
+}) {
+  const firstRef = useRef<HTMLInputElement>(null);
+  const [price, setPrice] = useState("");
+  const [cost, setCost] = useState("");
+  const [confirmDel, setConfirmDel] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    setPrice(product ? String(product.price) : "");
+    setCost(product ? String(product.cost) : "");
+    setConfirmDel(false);
+  }, [open, product]);
+
+  const pr = Number(price) || 0;
+  const co = Number(cost) || 0;
+  const submit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const f = new FormData(e.currentTarget);
+    const name = String(f.get("name") ?? "").trim();
+    if (!name || pr <= 0) return;
+    onSave({
+      name,
+      cat: (String(f.get("cat")) as Cat) || "makanan",
+      unit: String(f.get("unit") ?? "").trim() || "pcs",
+      price: Math.round(pr),
+      cost: Math.round(co),
+      stock: Math.max(0, Math.floor(Number(f.get("stock")) || 0)),
+      min: Math.max(0, Math.floor(Number(f.get("min")) || 0)),
+    });
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} title={product ? "Edit barang" : "Tambah barang"} focusRef={firstRef}>
+      <form key={product?.id ?? "new"} onSubmit={submit} className="grid gap-3.5">
+        <label className={FIELD_LABEL}>
+          Nama barang
+          <input ref={firstRef} name="name" required maxLength={40} defaultValue={product?.name} placeholder="mis. Kecap Manis 520 ml" className="hd-field" />
+        </label>
+        <div className="grid grid-cols-2 gap-3">
+          <label className={FIELD_LABEL}>
+            Kategori
+            <select name="cat" defaultValue={product?.cat ?? "makanan"} className="hd-field">
+              {CATS.filter((c) => c.v !== "all").map((c) => (
+                <option key={c.v} value={c.v}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className={FIELD_LABEL}>
+            Satuan
+            <input name="unit" maxLength={12} defaultValue={product?.unit} placeholder="mis. botol" className="hd-field" />
+          </label>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <label className={FIELD_LABEL}>
+            Harga jual (Rp)
+            <input name="price" type="number" min={1} required inputMode="numeric" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="0" className="hd-field hd-num" />
+          </label>
+          <label className={FIELD_LABEL}>
+            Harga modal (Rp)
+            <input name="cost" type="number" min={0} inputMode="numeric" value={cost} onChange={(e) => setCost(e.target.value)} placeholder="0" className="hd-field hd-num" />
+          </label>
+        </div>
+        {pr > 0 && (
+          <p
+            className={`rounded-xl px-3 py-2.5 text-[13px] font-semibold ${
+              pr < co ? "bg-[color-mix(in_srgb,var(--hd-rose)_12%,var(--card))] text-[var(--hd-rose)]" : "bg-muted text-muted-foreground"
+            }`}
+          >
+            {pr < co ? `Harga jual di bawah modal: rugi ${rp(co - pr)} per barang.` : `Untung ${rp(pr - co)} per barang · margin ${marginPct(pr, co)}%`}
+          </p>
+        )}
+        <div className="grid grid-cols-2 gap-3">
+          <label className={FIELD_LABEL}>
+            {product ? "Stok saat ini" : "Stok awal"}
+            <input name="stock" type="number" min={0} inputMode="numeric" defaultValue={product?.stock ?? 0} className="hd-field hd-num" />
+          </label>
+          <label className={FIELD_LABEL}>
+            Stok minimum
+            <input name="min" type="number" min={0} inputMode="numeric" defaultValue={product?.min ?? defaultMin} className="hd-field hd-num" />
+          </label>
+        </div>
+        <p className="text-[12.5px] text-[var(--hd-faint)]">Kalau stok sama dengan atau di bawah stok minimum, barang ditandai menipis dan muncul di peringatan.</p>
+        <div className="mt-1.5 flex flex-wrap items-center justify-end gap-2.5">
+          {product && (
+            <button
+              type="button"
+              onClick={() => (confirmDel ? onDelete() : setConfirmDel(true))}
+              className={`${BTN} mr-auto px-3 ${confirmDel ? "bg-[var(--hd-rose)] text-white" : "text-[var(--hd-rose)] hover:bg-muted"}`}
+            >
+              <Trash2 className="h-[17px] w-[17px]" strokeWidth={1.9} aria-hidden="true" />
+              {confirmDel ? "Yakin hapus?" : "Hapus"}
+            </button>
+          )}
+          <button type="button" onClick={onClose} className={BTN_GHOST}>
+            Batal
+          </button>
+          <button type="submit" className={BTN_PRIMARY}>
+            Simpan
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function RestockDialog({ product, onClose, onSave }: { product: Product | null; onClose: () => void; onSave: (qty: number) => void }) {
+  const inRef = useRef<HTMLInputElement>(null);
+  const [qty, setQty] = useState("");
+  useEffect(() => {
+    if (product) setQty(String(suggestOrder(product)));
+  }, [product]);
+  const n = Math.max(0, Math.floor(Number(qty) || 0));
+  const after = product ? { ...product, stock: product.stock + n } : null;
+  const lv = after ? levelOf(after) : "aman";
+  const quick = product ? [...new Set([product.min, suggestOrder(product), product.min * 4].filter((v) => v > 0))] : [];
+
+  return (
+    <Modal open={!!product} onClose={onClose} title="Stok masuk" focusRef={inRef}>
+      {product && after && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (n > 0) onSave(n);
+          }}
+          className="grid gap-3.5"
+        >
+          <p className="flex items-center gap-3 rounded-xl bg-muted px-3 py-2.5">
+            <CoMark co={productMark(product)} size={32} />
+            <span className="min-w-0">
+              <b className="block truncate">{product.name}</b>
+              <span className="text-xs text-muted-foreground">
+                Stok sekarang {product.stock} {product.unit} · min {product.min}
+              </span>
+            </span>
+          </p>
+          <label className={FIELD_LABEL}>
+            Jumlah masuk ({product.unit})
+            <input ref={inRef} type="number" min={1} inputMode="numeric" value={qty} onChange={(e) => setQty(e.target.value)} className="hd-field hd-num text-[16px] font-bold" />
+          </label>
+          <div className="flex flex-wrap gap-1.5">
+            {quick.map((v) => (
+              <button key={v} type="button" onClick={() => setQty(String(v))} className="h-9 rounded-[9px] bg-muted px-3 text-[12.5px] font-bold hover:bg-[var(--hd-hair-strong)]">
+                +{v}
+              </button>
+            ))}
+          </div>
+          <p className="flex items-center justify-between rounded-xl bg-muted px-3 py-2.5 text-sm">
+            <span className="font-semibold text-muted-foreground">Stok jadi</span>
+            <span className="flex items-center gap-2">
+              <b className="text-base font-extrabold">{after.stock}</b>
+              <Pill tone={LEVEL_PILL[lv].tone}>{LEVEL_PILL[lv].label}</Pill>
+            </span>
+          </p>
+          <div className="mt-1.5 flex justify-end gap-2.5">
+            <button type="button" onClick={onClose} className={BTN_GHOST}>
+              Batal
+            </button>
+            <button type="submit" disabled={n <= 0} className={`${BTN_PRIMARY} disabled:opacity-50`}>
+              Tambah stok
+            </button>
+          </div>
+        </form>
+      )}
+    </Modal>
   );
 }
 
@@ -3292,6 +3878,7 @@ interface NavItem {
 const NAV: NavItem[] = [
   { id: "kasir", label: "Transaksi", short: "Kasir", icon: ShoppingCart },
   { id: "home", label: "Dashboard", short: "Beranda", icon: LayoutDashboard },
+  { id: "stok", label: "Stok", short: "Stok", icon: Package },
   { id: "pipeline", label: "Pipeline", short: "Pipeline", icon: Kanban },
   { id: "contacts", label: "Contacts", short: "Contacts", icon: Users, full: true },
   { id: "activities", label: "Activities", short: "Activities", icon: CalendarDays, full: true },
@@ -3302,9 +3889,9 @@ const ALL_NAV: NavItem[] = [...NAV, SETTINGS_NAV];
 const isFull = (v: View): v is FullView => ALL_NAV.some((n) => n.id === v && n.full);
 
 /** Phones: the working pages in the bar, the rest behind More, grouped as the template's eyebrows group them. */
-const PHONE_MAIN = NAV.filter((n) => !n.full);
+const PHONE_MAIN = NAV.filter((n) => !n.full && n.id !== "pipeline");
 const PHONE_MORE: { id: string; label: string; items: NavItem[] }[] = [
-  { id: "sell", label: "Sell", items: NAV.filter((n) => n.full) },
+  { id: "sell", label: "Sell", items: NAV.filter((n) => n.full || n.id === "pipeline") },
   { id: "workspace", label: "Workspace", items: [SETTINGS_NAV] },
 ];
 
@@ -3317,12 +3904,12 @@ function LockMark() {
   );
 }
 
-function TabBar({ view, onGo, uid }: { view: View; onGo: (v: View) => void; uid: string }) {
+function TabBar({ view, onGo, uid, stokBadge = 0, stokOut = false }: { view: View; onGo: (v: View) => void; uid: string; stokBadge?: number; stokOut?: boolean }) {
   const [open, setOpen] = useState(false);
   const moreRef = useRef<HTMLButtonElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const sheetId = `${uid}-more`;
-  const moreOn = isFull(view) || view === "settings";
+  const moreOn = isFull(view) || view === "settings" || view === "pipeline";
   const moreLabel = ALL_NAV.find((n) => n.id === view)?.label;
 
   useEffect(() => {
@@ -3457,7 +4044,15 @@ function TabBar({ view, onGo, uid }: { view: View; onGo: (v: View) => void; uid:
               <li key={nv.id}>
                 <button type="button" onClick={() => onGo(nv.id)} aria-current={on ? "page" : undefined} className={cell(on)}>
                   {on && pill}
-                  <nv.icon className={`h-5 w-5 ${on ? "text-[var(--hd-ink-accent)]" : ""}`} strokeWidth={1.8} aria-hidden="true" />
+                  <span className="relative">
+                    <nv.icon className={`h-5 w-5 ${on ? "text-[var(--hd-ink-accent)]" : ""}`} strokeWidth={1.8} aria-hidden="true" />
+                    {nv.id === "stok" && stokBadge > 0 && (
+                      <span className={`absolute -right-2 -top-1.5 grid h-4 min-w-4 place-items-center rounded-full px-1 text-[10px] font-bold leading-none text-white ${stokOut ? "bg-[var(--hd-rose)]" : "bg-[var(--hd-amber)]"}`}>
+                        {stokBadge}
+                        <span className="sr-only"> barang perlu restock</span>
+                      </span>
+                    )}
+                  </span>
                   {nv.short}
                 </button>
               </li>
@@ -3553,6 +4148,9 @@ export default function SmartStore({
   const [view, setView] = useState<View>("kasir");
   const [deals, setDealsState] = useState<Deal[]>(SEED_DEALS);
   const [products, setProducts] = useState<Product[]>(SEED_PRODUCTS);
+  const [alerts, setAlerts] = useState<StockAlerts>({ low: true, out: true, onSale: true, defaultMin: 5 });
+  const [prodDialog, setProdDialog] = useState<{ open: boolean; product: Product | null }>({ open: false, product: null });
+  const [restockFor, setRestockFor] = useState<Product | null>(null);
   const [sales, setSales] = useState<Sale[]>(seedSales);
   const [history] = useState<DayStat[]>(seedHistory);
   const [expenses, setExpenses] = useState<Expense[]>(seedExpenses);
@@ -3582,12 +4180,12 @@ export default function SmartStore({
   const toast = useCallback((msg: string) => setToastMsg({ id: Date.now(), msg }), []);
   useEffect(() => {
     if (!toastMsg) return;
-    const t = setTimeout(() => setToastMsg(null), 2600);
+    const t = setTimeout(() => setToastMsg(null), toastMsg.msg.length > 70 ? 4200 : 2600);
     return () => clearTimeout(t);
   }, [toastMsg]);
 
   /* Satu transaksi: catat penjualan dan kurangi stok sekaligus. */
-  const checkout = (lines: SaleLine[], method: PayMethod): Sale => {
+  const checkout = (lines: SaleLine[], method: PayMethod): { sale: Sale; warn: string | null } => {
     const sale: Sale = { id: `s${Date.now()}`, no: (sales[sales.length - 1]?.no ?? 0) + 1, at: new Date(), lines, total: totalOf(lines), method };
     setSales((s) => [...s, sale]);
     setProducts((ps) =>
@@ -3596,8 +4194,53 @@ export default function SmartStore({
         return l ? { ...p, stock: Math.max(0, p.stock - l.qty) } : p;
       }),
     );
-    return sale;
+    /* peringatan: barang yang baru saja melewati batas karena transaksi ini */
+    const gone: string[] = [];
+    const thin: string[] = [];
+    for (const l of lines) {
+      const p = products.find((x) => x.id === l.pid);
+      if (!p) continue;
+      const after = Math.max(0, p.stock - l.qty);
+      if (after === 0 && p.stock > 0 && alerts.out) gone.push(p.name);
+      else if (after > 0 && after <= p.min && p.stock > p.min && alerts.low) thin.push(`${p.name} sisa ${after}`);
+    }
+    const parts = [gone.length ? `Habis: ${gone.join(", ")}` : "", thin.length ? `Menipis: ${thin.join(", ")}` : ""].filter(Boolean);
+    return { sale, warn: alerts.onSale && parts.length ? parts.join(" · ") : null };
   };
+
+  const saveProduct = (d: ProductDraft) => {
+    const editing = prodDialog.product;
+    if (editing) {
+      setProducts((ps) => ps.map((p) => (p.id === editing.id ? { ...p, ...d } : p)));
+      toast(`${d.name} diperbarui`);
+    } else {
+      setProducts((ps) => [...ps, { id: `p${Date.now()}`, ...d }]);
+      toast(`${d.name} ditambahkan ke daftar barang`);
+    }
+    setProdDialog({ open: false, product: null });
+  };
+  const deleteProduct = () => {
+    const target = prodDialog.product;
+    if (!target) return;
+    setProducts((ps) => ps.filter((p) => p.id !== target.id));
+    setProdDialog({ open: false, product: null });
+    toast(`${target.name} dihapus`);
+  };
+  const restock = (qty: number) => {
+    const target = restockFor;
+    if (!target) return;
+    setProducts((ps) => ps.map((p) => (p.id === target.id ? { ...p, stock: p.stock + qty } : p)));
+    setRestockFor(null);
+    toast(`Stok ${target.name} +${qty} → ${target.stock + qty} ${target.unit}`);
+  };
+  const closeProdDialog = useCallback(() => setProdDialog({ open: false, product: null }), []);
+  const closeRestock = useCallback(() => setRestockFor(null), []);
+
+  /* barang yang perlu diperingatkan, sesuai pengaturan di halaman Stok */
+  const stockWarn = products
+    .filter((p) => (alerts.out && levelOf(p) === "habis") || (alerts.low && levelOf(p) === "menipis"))
+    .sort((a, b) => a.stock - a.min - (b.stock - b.min));
+  const stockOut = stockWarn.some((p) => p.stock === 0);
 
   /* Mode kasir: satu layar penuh khusus transaksi. Diingat per perangkat,
      jadi perangkat kasir langsung terbuka di mode ini. */
@@ -3712,9 +4355,9 @@ export default function SmartStore({
   }, [trayOpen]);
 
   const ctx: Ctx = { deals, reps, repOf, coOf, goal, go, goPipeline, query, toast, newDeal };
-  const searchLabel = view === "pipeline" ? "Search deals" : view === "kasir" ? "Cari produk" : "Cari produk (buka kasir)";
+  const searchLabel = view === "pipeline" ? "Search deals" : view === "kasir" ? "Cari produk" : view === "stok" ? "Cari barang" : "Cari produk (buka kasir)";
   /* Di luar kasir & pipeline, Enter di kolom cari membuka kasir dengan kata kunci itu. */
-  const searchJumps = view !== "kasir" && view !== "pipeline";
+  const searchJumps = view !== "kasir" && view !== "pipeline" && view !== "stok";
   const store: StoreData = { products, sales, history, expenses, target: goal * 1_000_000 };
   const openExpense = () => {
     newBtnFocus.current = document.activeElement as HTMLElement | null;
@@ -3838,7 +4481,7 @@ export default function SmartStore({
                         onKeyDown={(e) => onNavKey(e, i)}
                         aria-current={on ? "page" : undefined}
                         title={nv.label}
-                        className={`relative isolate flex h-[38px] items-center gap-1.5 whitespace-nowrap rounded-[10px] px-[11px] text-sm font-semibold transition-colors min-[1360px]:gap-2 min-[1360px]:px-[13px] ${on ? "text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+                        className={`relative isolate flex h-[38px] items-center gap-1.5 whitespace-nowrap rounded-[10px] px-[11px] text-sm font-semibold transition-colors min-[1400px]:gap-2 min-[1400px]:px-[13px] ${on ? "text-foreground" : "text-muted-foreground hover:text-foreground"}`}
                       >
                         {on && (
                           <motion.span
@@ -3847,9 +4490,18 @@ export default function SmartStore({
                             transition={{ duration: 0.55, ease: EASE_IO }}
                           />
                         )}
-                        <nv.icon className={`h-5 w-5 min-[1360px]:h-[18px] min-[1360px]:w-[18px] ${on ? "text-[var(--hd-ink-accent)]" : ""}`} strokeWidth={1.8} aria-hidden="true" />
-                        <span className="sr-only min-[1360px]:not-sr-only">{nv.label}</span>
+                        <nv.icon className={`h-5 w-5 min-[1400px]:h-[18px] min-[1400px]:w-[18px] ${on ? "text-[var(--hd-ink-accent)]" : ""}`} strokeWidth={1.8} aria-hidden="true" />
+                        {/* halaman terkunci bawaan template cukup ikon, supaya bar muat */}
+                        <span className={nv.full ? "sr-only" : "sr-only min-[1400px]:not-sr-only"}>{nv.label}</span>
                         {nv.full && <LockMark />}
+                        {nv.id === "stok" && stockWarn.length > 0 && (
+                          <span
+                            className={`min-w-5 rounded-md px-1.5 py-px text-center text-[11px] font-bold text-white ${stockOut ? "bg-[var(--hd-rose)]" : "bg-[var(--hd-amber)]"}`}
+                            aria-label={`${stockWarn.length} barang perlu restock`}
+                          >
+                            {stockWarn.length}
+                          </span>
+                        )}
                         {nv.id === "pipeline" && (
                           <span className="min-w-5 rounded-md bg-[var(--hd-a700)] px-1.5 py-px text-center text-[11px] font-bold text-[var(--hd-on)]" aria-label={`${openCount} open deals`}>
                             {openCount}
@@ -3863,7 +4515,7 @@ export default function SmartStore({
             </nav>
 
             <div className="ml-auto flex items-center gap-1 sm:gap-1.5">
-              <div className="mr-1.5 hidden w-[clamp(180px,18vw,280px)] sm:block">{searchField}</div>
+              <div className="mr-1.5 hidden w-[clamp(170px,15vw,280px)] sm:block">{searchField}</div>
               <button type="button" className={`${ICON_BTN} sm:hidden`} aria-label="Search" aria-expanded={searchOpen} onClick={() => setSearchOpen((o) => !o)}>
                 <Search className="h-5 w-5" strokeWidth={1.8} aria-hidden="true" />
               </button>
@@ -3875,9 +4527,16 @@ export default function SmartStore({
                 </AnimatePresence>
               </button>
               <div className="relative">
-                <button ref={bellRef} type="button" className={ICON_BTN} aria-label={`Notifications${unread ? `, ${unread} new` : ""}`} aria-expanded={trayOpen} onClick={() => setTrayOpen((o) => !o)}>
+                <button
+                  ref={bellRef}
+                  type="button"
+                  className={ICON_BTN}
+                  aria-label={`Notifications${unread ? `, ${unread} new` : ""}${stockWarn.length ? `, ${stockWarn.length} peringatan stok` : ""}`}
+                  aria-expanded={trayOpen}
+                  onClick={() => setTrayOpen((o) => !o)}
+                >
                   <Bell className="h-5 w-5" strokeWidth={1.8} aria-hidden="true" />
-                  {unread > 0 && <span className="absolute right-[9px] top-2 h-[7px] w-[7px] rounded-full bg-[var(--hd-rose)] shadow-[0_0_0_2px_var(--background)]" aria-hidden="true" />}
+                  {(unread > 0 || stockWarn.length > 0) && <span className="absolute right-[9px] top-2 h-[7px] w-[7px] rounded-full bg-[var(--hd-rose)] shadow-[0_0_0_2px_var(--background)]" aria-hidden="true" />}
                 </button>
                 <AnimatePresence>
                   {trayOpen && (
@@ -3897,6 +4556,34 @@ export default function SmartStore({
                           Mark all read
                         </button>
                       </div>
+                      {stockWarn.length > 0 && (
+                        <div className="mb-2.5 rounded-[14px] bg-muted p-1.5">
+                          <p className="flex items-center gap-1.5 px-1.5 pb-1 pt-0.5 text-xs font-bold uppercase tracking-[0.06em] text-muted-foreground">
+                            <TriangleAlert className={`h-3.5 w-3.5 ${stockOut ? "text-[var(--hd-rose)]" : "text-[var(--hd-amber)]"}`} strokeWidth={2.2} aria-hidden="true" />
+                            Peringatan stok
+                          </p>
+                          <ul className="grid">
+                            {stockWarn.slice(0, 4).map((p) => (
+                              <li key={p.id}>
+                                <button
+                                  type="button"
+                                  onClick={() => go("stok")}
+                                  className="flex w-full items-center gap-2.5 rounded-[10px] px-1.5 py-1.5 text-left text-[13.5px] transition-colors hover:bg-card"
+                                >
+                                  <CoMark co={productMark(p)} size={28} />
+                                  <span className="min-w-0 flex-1 truncate font-bold">{p.name}</span>
+                                  {p.stock === 0 ? <Pill tone="rose">Habis</Pill> : <Pill tone="amber">Sisa {p.stock} / min {p.min}</Pill>}
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                          {stockWarn.length > 4 && (
+                            <button type="button" onClick={() => go("stok")} className={`${LINK_BTN} px-1.5 py-1`}>
+                              Lihat {stockWarn.length - 4} lainnya
+                            </button>
+                          )}
+                        </div>
+                      )}
                       <ul className="grid gap-1">
                         {notices.map((nt, i) => {
                           const r = repOf(nt.who);
@@ -3972,6 +4659,17 @@ export default function SmartStore({
                 exit={{ opacity: 0, y: 10, transition: { duration: 0.16, ease: "easeIn" } }}
               >
                 {view === "kasir" && <KasirView ctx={ctx} products={products} sales={sales} onCheckout={checkout} onPos={enterPos} />}
+                {view === "stok" && (
+                  <StokView
+                    ctx={ctx}
+                    products={products}
+                    alerts={alerts}
+                    onAlerts={setAlerts}
+                    onAdd={() => setProdDialog({ open: true, product: null })}
+                    onEdit={(p) => setProdDialog({ open: true, product: p })}
+                    onRestock={setRestockFor}
+                  />
+                )}
                 {view === "home" && <DashboardView ctx={ctx} store={store} onAddExpense={openExpense} />}
                 {view === "pipeline" && <PipelineView ctx={ctx} setDeals={setDeals} overlay={overlay} filter={filter} setFilter={setFilter} />}
                 {view === "reports" && <ReportsView ctx={ctx} store={store} />}
@@ -4007,10 +4705,12 @@ export default function SmartStore({
         )}
 
         {/* ---- phones and tablets: the working places as a floating tab bar, the rest behind More ---- */}
-        {!pos && <TabBar view={view} onGo={go} uid={uid} />}
+        {!pos && <TabBar view={view} onGo={go} uid={uid} stokBadge={stockWarn.length} stokOut={stockOut} />}
 
         <NewDealDialog open={dialog} onClose={closeDialog} onSave={saveDeal} />
         <ExpenseDialog open={expDialog} onClose={closeExpense} onSave={saveExpense} />
+        <ProductDialog open={prodDialog.open} product={prodDialog.product} defaultMin={alerts.defaultMin} onClose={closeProdDialog} onSave={saveProduct} onDelete={deleteProduct} />
+        <RestockDialog product={restockFor} onClose={closeRestock} onSave={restock} />
 
         <div className="pointer-events-none fixed inset-x-0 bottom-[150px] z-[60] flex justify-center px-4 lg:bottom-6" aria-live="polite">
           <AnimatePresence>
