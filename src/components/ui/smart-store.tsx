@@ -34,6 +34,8 @@ import {
   Landmark,
   LayoutDashboard,
   Lock,
+  Maximize2,
+  Minimize2,
   Minus,
   Moon,
   Plus,
@@ -665,11 +667,16 @@ function KasirView({
   products,
   sales,
   onCheckout,
+  pos = false,
+  onPos,
 }: {
   ctx: Ctx;
   products: Product[];
   sales: Sale[];
   onCheckout: (lines: SaleLine[], method: PayMethod) => Sale;
+  /** Mode kasir: satu layar penuh hanya untuk transaksi (tanpa ringkasan & kartu manajemen). */
+  pos?: boolean;
+  onPos?: () => void;
 }) {
   const uid = useId();
   const [cat, setCat] = useState<CatFilter>("all");
@@ -734,13 +741,23 @@ function KasirView({
   ];
 
   return (
-    <div className={count > 0 ? "pb-16 lg:pb-0" : undefined}>
+    <div className={`${count > 0 ? "pb-16 lg:pb-0" : ""} ${pos ? "lg:h-full" : ""}`}>
+      {!pos && (
       <PageHead
         eyebrow={`Kasir · ${fmtToday.format(new Date())}`}
         title="Transaksi"
         sub="Ketuk produk untuk menambah ke keranjang. Stok dan laba terhitung otomatis."
-      />
+      >
+        {onPos && (
+          <button type="button" onClick={onPos} className={`${BTN} bg-[var(--hd-a700)] text-[var(--hd-on)] hover:bg-[var(--hd-a800)]`}>
+            <Maximize2 className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" />
+            Mode kasir
+          </button>
+        )}
+      </PageHead>
+      )}
 
+      {!pos && (
       <ul className="mb-3.5 grid grid-cols-2 gap-3.5 lg:grid-cols-4">
         {kpis.map((k, i) => (
           <motion.li key={k.label} {...land(i)} className="hd-card !p-4">
@@ -751,10 +768,11 @@ function KasirView({
           </motion.li>
         ))}
       </ul>
+      )}
 
-      <div className="hd-pos">
+      <div className={`hd-pos ${pos ? "lg:h-full lg:items-stretch" : ""}`}>
         {/* ---- produk ---- */}
-        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3.5">
+        <div className={`grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-3.5 ${pos ? "hd-scroll lg:-mr-2 lg:min-h-0 lg:overflow-y-auto lg:pb-2 lg:pr-2" : ""}`}>
           <motion.div className="flex min-w-0 flex-wrap items-center justify-between gap-3" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, ease: EASE, delay: 0.1 }}>
             <Seg id={`${uid}-cat`} label="Kategori produk" value={cat} onChange={setCat} options={CATS} />
             <p className="text-sm text-muted-foreground">
@@ -762,7 +780,7 @@ function KasirView({
             </p>
           </motion.div>
 
-          <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4" aria-label="Daftar produk">
+          <ul className={`grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4 ${pos ? "min-[1600px]:grid-cols-5" : ""}`} aria-label="Daftar produk">
             {shown.map((p, i) => {
               const inCart = cart[p.id] ?? 0;
               const left = p.stock - inCart;
@@ -810,6 +828,7 @@ function KasirView({
           </ul>
           {shown.length === 0 && <p className="hd-card text-center text-[13.5px] text-[var(--hd-faint)]">Tidak ada produk yang cocok dengan “{ctx.query}”.</p>}
 
+          {!pos && (
           <div className="grid gap-3.5 md:grid-cols-2">
             <motion.article {...land(4)} className="hd-card" aria-labelledby={`${uid}-recent`}>
               <div className="flex items-start justify-between gap-3">
@@ -870,13 +889,14 @@ function KasirView({
               </ul>
             </motion.article>
           </div>
+          )}
         </div>
 
         {/* ---- keranjang & pembayaran ---- */}
         <motion.aside
           ref={cartRef}
           {...land(2)}
-          className="hd-card flex scroll-mt-20 flex-col lg:sticky lg:top-0 lg:max-h-[calc(100dvh-64px-48px)]"
+          className={`hd-card flex scroll-mt-20 flex-col ${pos ? "lg:h-full lg:min-h-0" : "lg:sticky lg:top-0 lg:max-h-[calc(100dvh-64px-48px)]"}`}
           aria-labelledby={`${uid}-cart`}
         >
           <div className="flex items-center justify-between gap-3">
@@ -1053,7 +1073,7 @@ function KasirView({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 20 }}
             transition={{ duration: 0.3, ease: EASE }}
-            className="fixed inset-x-2.5 bottom-[calc(84px+env(safe-area-inset-bottom))] z-[35] mx-auto flex h-[52px] max-w-md items-center gap-3 rounded-[16px] bg-[var(--hd-a700)] px-4 text-[var(--hd-on)] shadow-[0_16px_40px_-14px_rgb(0_0_0/.5)] lg:hidden"
+            className={`fixed inset-x-2.5 ${pos ? "bottom-[calc(12px+env(safe-area-inset-bottom))]" : "bottom-[calc(84px+env(safe-area-inset-bottom))]"} z-[35] mx-auto flex h-[52px] max-w-md items-center gap-3 rounded-[16px] bg-[var(--hd-a700)] px-4 text-[var(--hd-on)] shadow-[0_16px_40px_-14px_rgb(0_0_0/.5)] lg:hidden`}
           >
             <ShoppingCart className="h-5 w-5" strokeWidth={2} aria-hidden="true" />
             <span className="text-sm font-bold">{count} item</span>
@@ -3465,6 +3485,23 @@ function TabBar({ view, onGo, uid }: { view: View; onGo: (v: View) => void; uid:
   );
 }
 
+/** Jam di header mode kasir, diperbarui tiap 15 detik. */
+function LiveClock() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), 15_000);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <time dateTime={now.toISOString()} className="text-right leading-tight">
+      <span className="block text-[15px] font-extrabold tracking-[-0.02em]">{fmtClock.format(now)}</span>
+      <span className="block text-[11.5px] font-semibold text-muted-foreground">{fmtToday.format(now)}</span>
+    </time>
+  );
+}
+
+const POS_KEY = "smartstore.pos";
+
 export default function SmartStore({
   accent = "#12707a",
   workspaceName = "Smart Store",
@@ -3562,6 +3599,34 @@ export default function SmartStore({
     return sale;
   };
 
+  /* Mode kasir: satu layar penuh khusus transaksi. Diingat per perangkat,
+     jadi perangkat kasir langsung terbuka di mode ini. */
+  const [pos, setPos] = useState(() => {
+    try {
+      return localStorage.getItem(POS_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [isFs, setIsFs] = useState(false);
+  useEffect(() => {
+    try {
+      localStorage.setItem(POS_KEY, pos ? "1" : "0");
+    } catch {
+      /* penyimpanan diblokir: mode tetap jalan, hanya tidak diingat */
+    }
+  }, [pos]);
+  useEffect(() => {
+    const sync = () => setIsFs(!!document.fullscreenElement);
+    sync();
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  }, []);
+  const toggleFs = () => {
+    if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => {});
+    else void document.documentElement.requestFullscreen?.().catch(() => {});
+  };
+
   const viewRef = useRef<View>("kasir");
   const go = useCallback((v: View, keepQuery = false) => {
     setTrayOpen(false);
@@ -3572,6 +3637,17 @@ export default function SmartStore({
     mainRef.current?.scrollTo({ top: 0 });
     if (window.innerWidth < 1024) window.scrollTo({ top: 0 });
   }, []);
+
+  const enterPos = () => {
+    go("kasir", true);
+    setPos(true);
+    if (!document.fullscreenElement) void document.documentElement.requestFullscreen?.().catch(() => {});
+  };
+  const exitPos = () => {
+    setPos(false);
+    setQuery("");
+    if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => {});
+  };
 
   const goPipeline = useCallback(
     (f: DealFilter) => {
@@ -3698,7 +3774,49 @@ export default function SmartStore({
       >
         <style>{STYLE}</style>
 
+        {/* ---- mode kasir: bar tipis, hanya yang dibutuhkan saat transaksi ---- */}
+        {pos && (
+          <header className="sticky top-0 z-30 shrink-0 bg-[var(--hd-bar)] shadow-[0_1px_0_var(--border)] backdrop-blur-md backdrop-saturate-150">
+            <div className="flex h-16 w-full items-center gap-2.5 px-3 sm:gap-3 lg:px-5">
+              <span className="inline-flex shrink-0 items-center gap-2.5">
+                <span className="grid h-8 w-8 place-items-center rounded-[9px] bg-[var(--hd-a700)] text-[var(--hd-on)]" aria-hidden="true">
+                  <Store className="h-[18px] w-[18px]" strokeWidth={2} />
+                </span>
+                <span className="hidden text-[19px] font-extrabold tracking-[-0.04em] md:inline">{workspaceName}</span>
+                <span className="hidden rounded-md bg-[var(--hd-soft)] px-2 py-1 text-[11.5px] font-bold uppercase tracking-[0.06em] text-[var(--hd-ink-accent)] sm:inline">Mode kasir</span>
+              </span>
+              <div className="min-w-0 flex-1 sm:max-w-md lg:ml-4">{searchField}</div>
+              <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
+                <span className="mr-2 hidden lg:block">
+                  <LiveClock />
+                </span>
+                <span className="mr-1.5 hidden rounded-[10px] bg-muted px-3 py-1.5 text-right leading-tight xl:block">
+                  <span className="block text-[15px] font-extrabold">{sales.length}</span>
+                  <span className="block text-[11px] font-semibold text-muted-foreground">transaksi hari ini</span>
+                </span>
+                <button type="button" className={`${ICON_BTN} hidden sm:grid`} onClick={toggleFs} aria-label={isFs ? "Keluar layar penuh" : "Layar penuh"} title={isFs ? "Keluar layar penuh" : "Layar penuh"}>
+                  {isFs ? <Minimize2 className="h-5 w-5" strokeWidth={1.8} aria-hidden="true" /> : <Maximize2 className="h-5 w-5" strokeWidth={1.8} aria-hidden="true" />}
+                </button>
+                <button type="button" className={ICON_BTN} aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"} onClick={() => setThemePick(theme === "dark" ? "light" : "dark")}>
+                  {theme === "dark" ? <Moon className="h-5 w-5" strokeWidth={1.8} aria-hidden="true" /> : <Sun className="h-5 w-5" strokeWidth={1.8} aria-hidden="true" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={exitPos}
+                  className="ml-1 inline-flex h-[38px] items-center gap-2 rounded-[10px] px-3 text-sm font-bold text-foreground shadow-[inset_0_0_0_1px_var(--hd-hair-strong)] transition-colors hover:bg-muted"
+                  aria-label="Kelola toko"
+                  title="Kembali ke mode kelola (dashboard, laporan, pengaturan)"
+                >
+                  <LayoutDashboard className="h-[18px] w-[18px]" strokeWidth={1.8} aria-hidden="true" />
+                  <span className="hidden sm:inline" aria-hidden="true">Kelola toko</span>
+                </button>
+              </div>
+            </div>
+          </header>
+        )}
+
         {/* ---- top bar: brand, the places, tools ---- */}
+        {!pos && (
         <header className="sticky top-0 z-30 shrink-0 bg-[var(--hd-bar)] shadow-[0_1px_0_var(--border)] backdrop-blur-md backdrop-saturate-150">
           <div className="mx-auto flex h-16 w-full max-w-[100rem] items-center gap-3 px-4 lg:gap-5 lg:px-6">
             <button type="button" onClick={() => go("kasir")} className="inline-flex shrink-0 items-center gap-2.5 rounded-[10px]" aria-label={`${workspaceName}, transaksi`}>
@@ -3806,6 +3924,9 @@ export default function SmartStore({
                   )}
                 </AnimatePresence>
               </div>
+              <button type="button" onClick={enterPos} className={ICON_BTN} aria-label="Mode kasir (layar penuh)" title="Mode kasir (layar penuh)">
+                <Maximize2 className="h-5 w-5" strokeWidth={1.8} aria-hidden="true" />
+              </button>
               <button
                 type="button"
                 onClick={() => go("settings")}
@@ -3829,8 +3950,17 @@ export default function SmartStore({
             )}
           </AnimatePresence>
         </header>
+        )}
+
+        {/* ---- mode kasir: produk + keranjang mengisi seluruh layar ---- */}
+        {pos && (
+          <main className="min-w-0 flex-1 px-3 pb-4 pt-3 lg:min-h-0 lg:overflow-hidden lg:px-5 lg:pb-5 lg:pt-4">
+            <KasirView ctx={ctx} products={products} sales={sales} onCheckout={checkout} pos />
+          </main>
+        )}
 
         {/* ---- the page: scrolls inside the window on large screens ---- */}
+        {!pos && (
         <main ref={mainRef} data-hd-main className="hd-scroll min-w-0 flex-1 lg:overflow-y-auto" style={{ scrollbarGutter: "stable" }}>
           <div className="mx-auto w-full max-w-[100rem] px-4 pb-[calc(96px+env(safe-area-inset-bottom))] pt-5 lg:px-6 lg:pb-8 lg:pt-6">
             <AnimatePresence mode="wait" initial={false}>
@@ -3841,7 +3971,7 @@ export default function SmartStore({
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0, y: 10, transition: { duration: 0.16, ease: "easeIn" } }}
               >
-                {view === "kasir" && <KasirView ctx={ctx} products={products} sales={sales} onCheckout={checkout} />}
+                {view === "kasir" && <KasirView ctx={ctx} products={products} sales={sales} onCheckout={checkout} onPos={enterPos} />}
                 {view === "home" && <DashboardView ctx={ctx} store={store} onAddExpense={openExpense} />}
                 {view === "pipeline" && <PipelineView ctx={ctx} setDeals={setDeals} overlay={overlay} filter={filter} setFilter={setFilter} />}
                 {view === "reports" && <ReportsView ctx={ctx} store={store} />}
@@ -3874,9 +4004,10 @@ export default function SmartStore({
             </AnimatePresence>
           </div>
         </main>
+        )}
 
         {/* ---- phones and tablets: the working places as a floating tab bar, the rest behind More ---- */}
-        <TabBar view={view} onGo={go} uid={uid} />
+        {!pos && <TabBar view={view} onGo={go} uid={uid} />}
 
         <NewDealDialog open={dialog} onClose={closeDialog} onSave={saveDeal} />
         <ExpenseDialog open={expDialog} onClose={closeExpense} onSave={saveExpense} />
