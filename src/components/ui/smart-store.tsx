@@ -13,28 +13,22 @@ import {
   type CSSProperties,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
 } from "react";
-import { createPortal } from "react-dom";
 import { AnimatePresence, MotionConfig, animate, motion, useMotionValue, useReducedMotion, useSpring } from "motion/react";
 import {
   ArrowUpRight,
   Banknote,
   Bell,
-  CalendarDays,
   Download,
   ChartLine,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
-  Clock,
-  Ellipsis,
-  Flame,
-  Kanban,
   Landmark,
   LayoutDashboard,
-  Lock,
   Maximize2,
   Minimize2,
   Minus,
@@ -53,42 +47,18 @@ import {
   Sun,
   Trash2,
   TriangleAlert,
-  Users,
-  X,
+  Upload,
   type LucideIcon,
 } from "lucide-react";
 
 /* ------------------------------------------------------------------ types */
 
-type FullView = "contacts" | "activities";
-type View = "kasir" | "stok" | "home" | "pipeline" | "reports" | "settings" | FullView;
+type View = "kasir" | "stok" | "home" | "reports" | "settings";
 type ThemePick = Theme | "system";
-type PresetId = "petrol" | "indigo" | "berry" | "ochre";
+type PresetId = "petrol" | "green" | "indigo" | "violet" | "berry" | "red" | "ochre" | "slate";
 type AccentId = PresetId | "custom";
-type PrefId = "moves" | "digest" | "stalled" | "mentions";
 type Theme = "light" | "dark";
-type StageId = "lead" | "qualified" | "proposal" | "negotiation" | "won";
-type RepId = "ao" | "jl" | "mt" | "sk" | "dn";
-type DealFilter = "all" | "mine" | "hot" | "month";
 type Range = "7" | "30" | "90";
-
-interface Deal {
-  id: string;
-  title: string;
-  co: string;
-  value: number;
-  stage: StageId;
-  /** Days from today to the expected close (negative = overdue / closed ago). */
-  close: number;
-  owner: RepId;
-  hot: boolean;
-}
-
-interface Rep {
-  id: RepId;
-  name: string;
-  tint: string;
-}
 
 interface Company {
   name: string;
@@ -96,23 +66,11 @@ interface Company {
   b: string;
 }
 
-interface Notice {
-  id: string;
-  who: RepId;
-  text: string;
-  bold: string;
-  ago: string;
-  read: boolean;
-  go: View;
-}
-
 export interface SmartStoreProps {
-  /** Initial accent. A Petrol, Indigo, Berry or Ochre hex picks that ramp; any other hex is mixed into one. */
+  /** Initial accent. A hex from ACCENTS picks that ramp; any other hex is mixed into one. */
   accent?: string;
   /** Product / workspace name in the top bar. */
   workspaceName?: string;
-  /** The signed-in rep, greeted on Home and listed first on the team. */
-  userName?: string;
   /** Target omzet bulanan, dalam juta Rupiah. Menggerakkan progres di Dashboard. */
   monthlyTarget?: number;
   /** Initial theme (dark by default). Settings and the top-bar toggle switch it; a new value from the parent wins. */
@@ -257,83 +215,7 @@ const ceilTo = (v: number, step: number) => Math.ceil(v / step) * step;
 
 /* ------------------------------------------------------------------- data */
 
-const NOW = new Date(2026, 10, 26, 14, 5);
 const DAY = 86_400_000;
-
-const STAGES: { id: StageId; label: string; prob: number; k: number }[] = [
-  { id: "lead", label: "Lead", prob: 0.1, k: 34 },
-  { id: "qualified", label: "Qualified", prob: 0.3, k: 52 },
-  { id: "proposal", label: "Proposal", prob: 0.55, k: 68 },
-  { id: "negotiation", label: "Negotiation", prob: 0.75, k: 84 },
-  { id: "won", label: "Won", prob: 1, k: 100 },
-];
-const OPEN_STAGES = STAGES.filter((s) => s.id !== "won");
-const stageOf = (id: StageId) => STAGES.find((s) => s.id === id) ?? STAGES[0]!;
-const stageColor = (id: StageId) => `color-mix(in srgb, var(--hd-ink-accent) ${stageOf(id).k}%, var(--card))`;
-
-const REP_BASE: Rep[] = [
-  { id: "ao", name: "Amara Osei", tint: "#f3cdb8" },
-  { id: "jl", name: "Jonah Lindqvist", tint: "#cfe0f6" },
-  { id: "mt", name: "Mateo Torres", tint: "#d6efd6" },
-  { id: "sk", name: "Saskia Kuhn", tint: "#f1dcf2" },
-  { id: "dn", name: "Dev Nair", tint: "#f6e5b9" },
-];
-const ME: RepId = "ao";
-
-const COMPANIES: Record<string, Company> = {
-  brightloom: { name: "Brightloom", f: "#6d36ad", b: "#efe5fb" },
-  cobalt: { name: "Cobalt Harbor", f: "#1d4fa3", b: "#e2ebfb" },
-  pinecrest: { name: "Pinecrest Labs", f: "#2b6f35", b: "#e1f2e3" },
-  tessellate: { name: "Tessellate", f: "#a8401f", b: "#fbe6de" },
-  marlow: { name: "Marlow & Finch", f: "#76560f", b: "#f6eed7" },
-  orbitra: { name: "Orbitra", f: "#0d6580", b: "#ddf0f6" },
-  kettle: { name: "Kettle Supply Co.", f: "#9c2f63", b: "#fae5ee" },
-  veridian: { name: "Veridian Air", f: "#21614f", b: "#ddf1ea" },
-  sundial: { name: "Sundial Health", f: "#9a5b0b", b: "#fbeedb" },
-  quarry: { name: "Quarry Studio", f: "#454b58", b: "#e8eaee" },
-  larkspur: { name: "Larkspur Hotels", f: "#5340a8", b: "#eae6fb" },
-  halcyon: { name: "Halcyon Bikes", f: "#b13535", b: "#fbe5e5" },
-  fennel: { name: "Fennel Foods", f: "#55721a", b: "#edf4da" },
-  aster: { name: "Aster Robotics", f: "#2a5698", b: "#e2eaf8" },
-};
-const NEW_CO_PALETTE: [string, string][] = [
-  ["#1d4fa3", "#e2ebfb"],
-  ["#2b6f35", "#e1f2e3"],
-  ["#a8401f", "#fbe6de"],
-  ["#5340a8", "#eae6fb"],
-  ["#0d6580", "#ddf0f6"],
-];
-const companyOf = (key: string, extra: Record<string, Company>): Company =>
-  COMPANIES[key] ?? extra[key] ?? { name: key, f: "#454b58", b: "#e8eaee" };
-
-const SEED_DEALS: Deal[] = [
-  { id: "d1", title: "Annual renewal, 60 seats", co: "brightloom", value: 38400, stage: "negotiation", close: 6, owner: "ao", hot: true },
-  { id: "d2", title: "Fleet tracking pilot", co: "cobalt", value: 21500, stage: "proposal", close: 17, owner: "jl", hot: true },
-  { id: "d3", title: "Lab inventory rollout", co: "pinecrest", value: 14200, stage: "qualified", close: 34, owner: "ao", hot: false },
-  { id: "d4", title: "Design ops workspace", co: "tessellate", value: 9600, stage: "lead", close: 52, owner: "sk", hot: false },
-  { id: "d5", title: "Wholesale portal", co: "marlow", value: 27800, stage: "proposal", close: 21, owner: "mt", hot: false },
-  { id: "d6", title: "Ground ops expansion", co: "orbitra", value: 46200, stage: "negotiation", close: 11, owner: "dn", hot: true },
-  { id: "d7", title: "Supplier onboarding", co: "kettle", value: 7400, stage: "lead", close: 45, owner: "ao", hot: false },
-  { id: "d8", title: "Crew scheduling add-on", co: "veridian", value: 12900, stage: "qualified", close: 28, owner: "jl", hot: false },
-  { id: "d9", title: "Clinic network licence", co: "sundial", value: 52600, stage: "proposal", close: 26, owner: "ao", hot: true },
-  { id: "d10", title: "Studio seats", co: "quarry", value: 5800, stage: "lead", close: 63, owner: "sk", hot: false },
-  { id: "d11", title: "Guest messaging, 12 sites", co: "larkspur", value: 31200, stage: "qualified", close: 39, owner: "mt", hot: false },
-  { id: "d12", title: "Dealer network", co: "halcyon", value: 18700, stage: "negotiation", close: -2, owner: "jl", hot: false },
-  { id: "d13", title: "Recipe compliance suite", co: "fennel", value: 23900, stage: "won", close: -9, owner: "ao", hot: false },
-  { id: "d14", title: "Warehouse automation", co: "aster", value: 41300, stage: "won", close: -16, owner: "dn", hot: false },
-  { id: "d15", title: "Shipping desk upgrade", co: "cobalt", value: 16800, stage: "won", close: -23, owner: "jl", hot: false },
-  { id: "d16", title: "Partner programme", co: "brightloom", value: 11200, stage: "won", close: -31, owner: "mt", hot: false },
-  { id: "d17", title: "Research workspace", co: "pinecrest", value: 8900, stage: "lead", close: 70, owner: "dn", hot: false },
-  { id: "d18", title: "Front desk tablets", co: "larkspur", value: 19400, stage: "won", close: -40, owner: "ao", hot: false },
-  { id: "d19", title: "Route planning", co: "orbitra", value: 13600, stage: "qualified", close: 31, owner: "sk", hot: false },
-  { id: "d20", title: "Packaging line sensors", co: "aster", value: 29700, stage: "proposal", close: 14, owner: "mt", hot: false },
-];
-
-const SEED_NOTICES: Notice[] = [
-  { id: "n1", who: "dn", text: "moved", bold: "Ground ops expansion", ago: "12 min", read: false, go: "pipeline" },
-  { id: "n2", who: "jl", text: "mentioned you on", bold: "Fleet tracking pilot", ago: "1 h", read: false, go: "pipeline" },
-  { id: "n3", who: "sk", text: "booked a demo with", bold: "Tessellate", ago: "3 h", read: false, go: "home" },
-];
 
 function seeded(seed: number) {
   let s = seed >>> 0;
@@ -349,30 +231,6 @@ interface Series {
   labels: string[];
   short: string[];
 }
-/* ------------------------------------------------------------- formatting */
-
-const money = (v: number) => (v >= 1000 ? `$${(v / 1000).toFixed(v >= 100000 ? 0 : 1)}k` : `$${Math.round(v)}`);
-const fmtShort = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
-const dayOffset = (n: number) => new Date(NOW.getTime() + n * DAY);
-const initials = (name: string) =>
-  name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((w) => w[0] ?? "")
-    .join("")
-    .toUpperCase();
-const sum = (arr: Deal[], f: (d: Deal) => number = (d) => d.value) => arr.reduce((a, d) => a + f(d), 0);
-const weighted = (arr: Deal[]) => sum(arr, (d) => d.value * stageOf(d.stage).prob);
-const pad2 = (n: number) => String(Math.floor(n)).padStart(2, "0");
-
-function dueLabel(d: Deal): { text: string; late: boolean } {
-  if (d.stage === "won") return { text: `Won ${fmtShort.format(dayOffset(d.close))}`, late: false };
-  if (d.close < 0) return { text: `${-d.close}d overdue`, late: true };
-  if (d.close === 0) return { text: "Closes today", late: true };
-  return { text: fmtShort.format(dayOffset(d.close)), late: false };
-}
-
 /* ------------------------------------------------------------------ style */
 
 const STYLE = `
@@ -418,9 +276,6 @@ const STYLE = `
 .hd-root,.hd-card{transition:background-color .45s var(--hd-ease),color .45s var(--hd-ease)}
 .hd-root :where(button,a,input,select,[tabindex]):focus-visible{outline:none;box-shadow:0 0 0 2px var(--card),0 0 0 4px var(--hd-a600)}
 .hd-card{position:relative;min-width:0;padding:20px;border-radius:18px;background:var(--card);box-shadow:inset 0 0 0 1px var(--border),var(--hd-shadow)}
-.hd-home{display:grid;gap:14px;grid-template-columns:minmax(0,1fr);grid-template-areas:"hero" "stg" "nxt" "rev" "hot" "ast" "quo" "dial"}
-@media (min-width:768px){.hd-home{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"hero hero" "stg nxt" "rev rev" "hot ast" "quo dial"}}
-@media (min-width:1180px){.hd-home{grid-template-columns:repeat(12,minmax(0,1fr));grid-template-areas:"hero hero hero hero hero hero hero stg stg stg stg stg" "rev rev rev rev rev hot hot hot hot nxt nxt nxt" "quo quo quo quo quo ast ast ast ast dial dial dial"}}
 .hd-dash{display:grid;gap:14px;grid-template-columns:minmax(0,1fr);grid-template-areas:"hero" "lab" "ins" "wk" "top" "rst" "exp"}
 @media (min-width:768px){.hd-dash{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"hero hero" "lab ins" "wk wk" "top rst" "exp exp"}}
 @media (min-width:1180px){.hd-dash{grid-template-columns:repeat(12,minmax(0,1fr));grid-template-areas:"hero hero hero hero hero hero hero lab lab lab lab lab" "wk wk wk wk wk top top top top ins ins ins" "exp exp exp exp exp exp rst rst rst rst rst rst"}}
@@ -437,21 +292,15 @@ const STYLE = `
 .hd-arrow{display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:10px;box-shadow:inset 0 0 0 1px currentColor;transition:transform .3s var(--hd-ease),background-color .2s,color .2s}
 .hd-arrow:hover{transform:rotate(45deg)}
 .hd-hero .hd-arrow:hover{background:#eef7f7;color:var(--hd-a950)}
-.hd-hatch{background:repeating-linear-gradient(-45deg,var(--hd-hatch) 0 2px,transparent 2px 7px);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--hd-hatch) 45%,transparent)}
 .hd-co{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:9px;font-size:12.5px;font-weight:800;letter-spacing:-.02em;color:var(--cf);background:var(--cb)}
 .hd-dark .hd-co{color:var(--cb);background:color-mix(in srgb,var(--cf) 55%,var(--card))}
-.hd-av{display:grid;place-items:center;flex:none;border-radius:50%;font-weight:700;letter-spacing:.02em;color:rgb(17 26 27 / .78);background:var(--av)}
 .hd-scroll{scrollbar-width:thin;scrollbar-color:var(--hd-hair-strong) transparent}
 .hd-noscroll{scrollbar-width:none}.hd-noscroll::-webkit-scrollbar{display:none}
-.hd-deal{touch-action:pan-y;user-select:none;-webkit-user-select:none;cursor:grab}
 .hd-tip-notch::after{content:"";position:absolute;left:50%;top:100%;width:8px;height:8px;translate:-50% -4px;rotate:45deg;background:inherit;border-radius:1px}
 .hd-field{width:100%;height:42px;padding:0 12px;border:0;border-radius:10px;background:var(--card);color:var(--foreground);font:inherit;font-size:14.5px;font-weight:500;box-shadow:inset 0 0 0 1px var(--hd-hair-strong);outline:none}
 .hd-field:focus-visible{box-shadow:inset 0 0 0 1px var(--hd-a600),0 0 0 3px color-mix(in srgb,var(--hd-a600) 20%,transparent)!important}
 .hd-search::-webkit-search-cancel-button{display:none}
 .hd-num::-webkit-inner-spin-button,.hd-num::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}.hd-num{-moz-appearance:textfield}
-.hd-locked{display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
-@media (min-width:1280px){.hd-locked{grid-template-columns:minmax(300px,1fr) minmax(0,2fr);flex:1}}
-.hd-streak{display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:4px}
 @media (prefers-reduced-motion:reduce){.hd-root *{transition-duration:.01ms!important}}
 `;
 
@@ -528,18 +377,6 @@ function RiseTitle({ text }: { text: string }) {
         </span>
       ))}
     </h1>
-  );
-}
-
-function Avatar({ rep, size = 36, className = "" }: { rep: Rep; size?: number; className?: string }) {
-  return (
-    <span
-      className={`hd-av ${className}`}
-      style={{ "--av": rep.tint, width: size, height: size, fontSize: Math.round(size * 0.34) } as CSSProperties}
-      aria-hidden="true"
-    >
-      {initials(rep.name)}
-    </span>
   );
 }
 
@@ -679,16 +516,9 @@ function PageHead({ eyebrow, title, sub, children }: { eyebrow: string; title: s
 /* ---------------------------------------------------------------- shared */
 
 interface Ctx {
-  deals: Deal[];
-  reps: Rep[];
-  repOf: (id: RepId) => Rep;
-  coOf: (key: string) => Company;
-  goal: number;
   go: (v: View) => void;
-  goPipeline: (f: DealFilter) => void;
   query: string;
   toast: (msg: string) => void;
-  newDeal: () => void;
 }
 
 /* ============================================================ KASIR (POS) */
@@ -734,9 +564,10 @@ function KasirView({
   const quick = [...new Set([total, ceilTo(total, 10_000), ceilTo(total, 50_000), ceilTo(total, 100_000)])].filter((v) => v > 0).slice(0, 4);
 
   /* angka hari ini: dihitung otomatis dari setiap transaksi */
-  const omzet = sales.reduce((a, s) => a + s.total, 0);
-  const laba = sales.reduce((a, s) => a + s.lines.reduce((b, l) => b + (l.price - l.cost) * l.qty, 0), 0);
-  const items = sales.reduce((a, s) => a + s.lines.reduce((b, l) => b + l.qty, 0), 0);
+  const today = sales.filter(isToday);
+  const omzet = today.reduce((a, s) => a + s.total, 0);
+  const laba = today.reduce((a, s) => a + s.lines.reduce((b, l) => b + (l.price - l.cost) * l.qty, 0), 0);
+  const items = today.reduce((a, s) => a + s.lines.reduce((b, l) => b + l.qty, 0), 0);
   const low = products.filter((p) => levelOf(p) !== "aman").sort((a, b) => a.stock - a.min - (b.stock - b.min));
   const recent = [...sales].reverse().slice(0, 5);
 
@@ -772,7 +603,7 @@ function KasirView({
   const kpis = [
     { label: "Omzet hari ini", value: omzet, fmt: rp },
     { label: "Laba kotor", value: laba, fmt: rp },
-    { label: "Transaksi", value: sales.length, fmt: (v: number) => `${Math.round(v)}` },
+    { label: "Transaksi", value: today.length, fmt: (v: number) => `${Math.round(v)}` },
     { label: "Item terjual", value: items, fmt: (v: number) => `${Math.round(v)}` },
   ];
 
@@ -862,7 +693,7 @@ function KasirView({
               );
             })}
           </ul>
-          {shown.length === 0 && <p className="hd-card text-center text-[13.5px] text-[var(--hd-faint)]">Tidak ada produk yang cocok dengan “{ctx.query}”.</p>}
+          {shown.length === 0 && <p className="hd-card text-center text-[13.5px] text-[var(--hd-faint)]">{products.length === 0 ? "Belum ada barang. Tambahkan lewat menu Stok." : q ? `Tidak ada produk yang cocok dengan “${ctx.query}”.` : "Belum ada barang di kategori ini."}</p>}
 
           {!pos && (
           <div className="grid gap-3.5 md:grid-cols-2">
@@ -876,6 +707,7 @@ function KasirView({
                 </button>
               </div>
               <ul className="mt-2.5 grid">
+                {recent.length === 0 && <li className="text-[13.5px] text-[var(--hd-faint)]">Belum ada transaksi.</li>}
                 <AnimatePresence initial={false}>
                   {recent.map((s, i) => {
                     const M = METHODS.find((m) => m.v === s.method)!;
@@ -1544,7 +1376,7 @@ function ProductDialog({
       cat: (String(f.get("cat")) as Cat) || "makanan",
       unit: String(f.get("unit") ?? "").trim() || "pcs",
       price: Math.round(pr),
-      cost: Math.round(co),
+      cost: Math.max(0, Math.round(co)),
       stock: Math.max(0, Math.floor(Number(f.get("stock")) || 0)),
       min: Math.max(0, Math.floor(Number(f.get("min")) || 0)),
     });
@@ -1750,6 +1582,9 @@ const daysAgo = (n: number) => {
   x.setDate(x.getDate() - n);
   return x;
 };
+/** Berapa hari yang lalu (0 = hari ini, minus = belum terjadi). */
+const dayIndex = (d: Date) => Math.round((startOfDay(new Date()).getTime() - startOfDay(d).getTime()) / DAY);
+const isToday = (s: Sale) => dayIndex(s.at) === 0;
 const emptyCat = (): Record<Cat, number> => ({ makanan: 0, minuman: 0, sembako: 0, rumah: 0 });
 const emptyMethod = (): Record<PayMethod, number> => ({ tunai: 0, qris: 0, transfer: 0 });
 
@@ -1783,8 +1618,8 @@ function seedHistory(): DayStat[] {
   return out;
 }
 
-/** Hari ini dihitung langsung dari transaksi kasir. */
-function todayStat(sales: Sale[], products: Product[]): DayStat {
+/** Ringkasan satu hari, dihitung langsung dari transaksi kasir. */
+function statOf(date: Date, sales: Sale[], products: Product[]): DayStat {
   const units: Record<string, number> = {};
   const cat = emptyCat();
   const method = emptyMethod();
@@ -1802,7 +1637,7 @@ function todayStat(sales: Sale[], products: Product[]): DayStat {
       if (c) cat[c] += l.qty * l.price;
     }
   }
-  return { date: startOfDay(new Date()), omzet, laba, trx: sales.length, items, units, cat, method };
+  return { date, omzet, laba, trx: sales.length, items, units, cat, method };
 }
 
 /** Jumlahkan hari ke-lo sampai ke-hi (0 = hari ini, makin besar makin lampau). */
@@ -1849,8 +1684,33 @@ const fmtWeekdayLong = new Intl.DateTimeFormat("id-ID", { weekday: "long" });
 const fmtMonth = new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric" });
 const isoDate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
-function useDays(store: StoreData) {
-  return useMemo(() => [todayStat(store.sales, store.products), ...store.history], [store.sales, store.products, store.history]);
+/** Satu entri per hari (indeks 0 = hari ini): riwayat harian ditambah transaksi kasir pada tanggal itu. Hari tanpa catatan bernilai nol. */
+function buildDays({ sales, products, history }: Pick<StoreData, "sales" | "products" | "history">): DayStat[] {
+  const past = new Map<number, DayStat>();
+  const sold = new Map<number, Sale[]>();
+  let last = HISTORY_DAYS;
+  for (const h of history) {
+    const k = dayIndex(h.date);
+    past.set(k, h);
+    last = Math.max(last, k);
+  }
+  for (const s of sales) {
+    const k = dayIndex(s.at);
+    sold.set(k, [...(sold.get(k) ?? []), s]);
+    last = Math.max(last, k);
+  }
+  return Array.from({ length: last + 1 }, (_, k) => {
+    const date = daysAgo(k);
+    const live = statOf(date, sold.get(k) ?? [], products);
+    const old = past.get(k);
+    return old ? { ...sumRange([old, live], 0, 1), date } : live;
+  });
+}
+
+function useDays({ sales, products, history }: StoreData) {
+  const today = isoDate(new Date());
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `today` menggeser indeks hari saat lewat tengah malam
+  return useMemo(() => buildDays({ sales, products, history }), [sales, products, history, today]);
 }
 
 /* ============================================================ DASHBOARD */
@@ -1883,7 +1743,8 @@ function DashboardView({ ctx, store, onAddExpense }: { ctx: Ctx; store: StoreDat
   /* 7 hari terakhir */
   const week = days.slice(0, 7).reverse();
   const weekSum = week.reduce((a, d) => a + d.omzet, 0);
-  const weekGrowth = pct(weekSum, sumRange(days, 7, 13).omzet);
+  const lastWeek = sumRange(days, 7, 13).omzet;
+  const weekGrowth = pct(weekSum, lastWeek);
   const max = Math.max(...week.map((d) => d.omzet), 1);
   const [bar, setBar] = useState(6);
   const barsRef = useRef<HTMLOListElement>(null);
@@ -1914,6 +1775,7 @@ function DashboardView({ ctx, store, onAddExpense }: { ctx: Ctx; store: StoreDat
   const last30 = sumRange(days, 0, 29);
   const top = products
     .map((p) => ({ p, q: last30.units[p.id] ?? 0 }))
+    .filter((t) => t.q > 0)
     .sort((a, b) => b.q * b.p.price - a.q * a.p.price)
     .slice(0, 5);
   const topMax = Math.max(...top.map((t) => t.q * t.p.price), 1);
@@ -1937,21 +1799,33 @@ function DashboardView({ ctx, store, onAddExpense }: { ctx: Ctx; store: StoreDat
   }
   const bestDow = dowSum.indexOf(Math.max(...dowSum));
   const bestDowName = fmtWeekdayLong.format(new Date(2026, 0, 4 + bestDow));
-  const best = products.map((p) => ({ p, q: month.units[p.id] ?? 0 })).sort((a, b) => b.q - a.q)[0]!;
-  const insights: ReactNode[] = [
-    <>
-      Omzet 7 hari terakhir <b className="text-foreground">{weekGrowth >= 0 ? "naik" : "turun"} {Math.abs(weekGrowth)}%</b> dibanding minggu sebelumnya.
-    </>,
-    <>
-      <b className="text-foreground">{best.p.name}</b> paling laris bulan ini ({best.q} {best.p.unit}).
-    </>,
-    <>
-      Hari paling ramai: <b className="text-foreground">{bestDowName}</b>. Pastikan stok aman sebelum hari itu.
-    </>,
-    <>
-      Margin laba kotor <b className="text-foreground">{margin}%</b> dari omzet.
-    </>,
-  ];
+  const best = products.map((p) => ({ p, q: month.units[p.id] ?? 0 })).sort((a, b) => b.q - a.q)[0];
+  const insights: ReactNode[] = [];
+  if (lastWeek > 0)
+    insights.push(
+      <>
+        Omzet 7 hari terakhir <b className="text-foreground">{weekGrowth >= 0 ? "naik" : "turun"} {Math.abs(weekGrowth)}%</b> dibanding minggu sebelumnya.
+      </>,
+    );
+  if (best?.q)
+    insights.push(
+      <>
+        <b className="text-foreground">{best.p.name}</b> paling laris bulan ini ({best.q} {best.p.unit}).
+      </>,
+    );
+  if (dowSum[bestDow]! > 0)
+    insights.push(
+      <>
+        Hari paling ramai: <b className="text-foreground">{bestDowName}</b>. Pastikan stok aman sebelum hari itu.
+      </>,
+    );
+  if (month.omzet > 0)
+    insights.push(
+      <>
+        Margin laba kotor <b className="text-foreground">{margin}%</b> dari omzet.
+      </>,
+    );
+  if (insights.length === 0) insights.push("Insight muncul setelah ada transaksi di kasir.");
 
   const h = now.getHours();
   const greet = h < 11 ? "Selamat pagi" : h < 15 ? "Selamat siang" : h < 18 ? "Selamat sore" : "Selamat malam";
@@ -1981,10 +1855,16 @@ function DashboardView({ ctx, store, onAddExpense }: { ctx: Ctx; store: StoreDat
                 <Num value={month.omzet} fmt={rp} duration={1.4} delay={0.3} />
               </p>
               <p className="mt-2.5 flex flex-wrap items-center gap-2 text-[13px] text-[#c5e0e1]">
-                <Trend up={growth >= 0} onHero>
-                  {Math.abs(growth)}%
-                </Trend>
-                dibanding {dom} hari pertama bulan lalu
+                {prevMonth.omzet > 0 ? (
+                  <>
+                    <Trend up={growth >= 0} onHero>
+                      {Math.abs(growth)}%
+                    </Trend>
+                    dibanding {dom} hari pertama bulan lalu
+                  </>
+                ) : (
+                  "Belum ada data bulan lalu untuk dibandingkan"
+                )}
               </p>
             </div>
             <button type="button" className="hd-arrow text-[#eef7f7]" aria-label="Buka laporan" onClick={() => ctx.go("reports")}>
@@ -2029,7 +1909,7 @@ function DashboardView({ ctx, store, onAddExpense }: { ctx: Ctx; store: StoreDat
             <h2 id={`${uid}-lab`} className={CARD_TITLE}>
               Laba bersih bulan ini
             </h2>
-            <Pill tone={net >= 0 ? "good" : "rose"}>{net >= 0 ? "Untung" : "Rugi"}</Pill>
+            {net !== 0 && <Pill tone={net > 0 ? "good" : "rose"}>{net > 0 ? "Untung" : "Rugi"}</Pill>}
           </div>
           <p className={`mt-3 text-[clamp(30px,2.6vw,38px)] font-extrabold leading-none tracking-[-0.045em] ${net < 0 ? "text-[var(--hd-rose)]" : ""}`}>
             <Num value={net} fmt={rp} delay={0.3} />
@@ -2140,6 +2020,7 @@ function DashboardView({ ctx, store, onAddExpense }: { ctx: Ctx; store: StoreDat
               Semua
             </button>
           </div>
+          {top.length === 0 && <p className="mt-3.5 text-[13.5px] text-[var(--hd-faint)]">Belum ada penjualan 30 hari terakhir.</p>}
           <ol className="mt-3.5 grid gap-3">
             {top.map(({ p, q }, i) => (
               <li key={p.id} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1">
@@ -2263,501 +2144,12 @@ function DashboardView({ ctx, store, onAddExpense }: { ctx: Ctx; store: StoreDat
                 {p.stock === 0 ? <Pill tone="rose">Habis</Pill> : <Pill tone={left < 3 ? "rose" : "amber"}>±{Math.max(1, Math.floor(left))} hari</Pill>}
               </li>
             ))}
-            {restock.length === 0 && <li className="text-[13.5px] text-[var(--hd-faint)]">Semua stok cukup untuk seminggu ke depan.</li>}
+            {restock.length === 0 && <li className="text-[13.5px] text-[var(--hd-faint)]">{last14.trx ? "Semua stok cukup untuk seminggu ke depan." : "Saran muncul setelah ada penjualan."}</li>}
           </ul>
         </motion.article>
       </div>
     </>
   );
-}
-
-/* ============================================================ PIPELINE */
-
-interface DragState {
-  id: string;
-  w: number;
-  dropping: boolean;
-}
-
-function DealBody({ d, ctx, menuBtn }: { d: Deal; ctx: Ctx; menuBtn?: ReactNode }) {
-  const s = stageOf(d.stage);
-  const due = dueLabel(d);
-  const co = ctx.coOf(d.co);
-  return (
-    <>
-      <div className="flex items-center gap-2.5">
-        <CoMark co={co} />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-[12.5px] font-semibold text-muted-foreground">{co.name}</span>
-          <span className="block text-[14.5px] font-bold leading-[1.3] tracking-[-0.01em]">{d.title}</span>
-        </span>
-        {menuBtn}
-      </div>
-      <div className="mb-2 mt-3 flex items-baseline justify-between gap-2">
-        <span className={`text-xl font-extrabold tracking-[-0.03em] ${d.stage === "won" ? "text-[var(--hd-good)]" : ""}`}>{money(d.value)}</span>
-        <span className="text-xs font-bold text-muted-foreground">{Math.round(s.prob * 100)}% likely</span>
-      </div>
-      <div className="h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-        <motion.div className="h-full origin-left rounded-full" style={{ background: stageColor(d.stage) }} initial={false} animate={{ scaleX: s.prob }} transition={{ duration: 0.7, ease: EASE }} />
-      </div>
-      <div className="mt-3 flex items-center gap-2.5 text-[12.5px] text-muted-foreground">
-        <span className={`inline-flex items-center gap-1.5 ${due.late ? "font-bold text-[var(--hd-rose)]" : ""}`}>
-          <Clock className="h-[15px] w-[15px]" strokeWidth={1.8} aria-hidden="true" />
-          {due.text}
-        </span>
-        {d.hot && d.stage !== "won" && (
-          <span className="inline-flex items-center gap-[3px] rounded-full bg-[var(--hd-rose-bg)] py-px pl-[5px] pr-[7px] text-[11.5px] font-bold text-[var(--hd-rose)]">
-            <Flame className="h-[13px] w-[13px]" strokeWidth={1.8} aria-hidden="true" />
-            Hot
-          </span>
-        )}
-        <Avatar rep={ctx.repOf(d.owner)} size={28} className="ml-auto" />
-      </div>
-    </>
-  );
-}
-
-function PipelineView({
-  ctx,
-  setDeals,
-  overlay,
-  filter,
-  setFilter,
-}: {
-  ctx: Ctx;
-  setDeals: (fn: (ds: Deal[]) => Deal[]) => void;
-  overlay: HTMLElement | null;
-  filter: DealFilter;
-  setFilter: (f: DealFilter) => void;
-}) {
-  const reduce = useReducedMotion();
-  const uid = useId();
-  const boardRef = useRef<HTMLDivElement>(null);
-  const [live, setLive] = useState("");
-  const [drag, setDrag] = useState<DragState | null>(null);
-  const [over, setOver] = useState<StageId | null>(null);
-  const [menu, setMenu] = useState<{ id: string; x: number; y: number; up: boolean } | null>(null);
-  const [pop, setPop] = useState<{ id: string; n: number } | null>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const menuBtnRef = useRef<HTMLButtonElement | null>(null);
-  const focusAfter = useRef<string | null>(null);
-  const dealsRef = useRef(ctx.deals);
-  dealsRef.current = ctx.deals;
-
-  const gx = useMotionValue(0);
-  const gy = useMotionValue(0);
-  const sx = useSpring(gx, { stiffness: 900, damping: 60, mass: 0.6 });
-  const sy = useSpring(gy, { stiffness: 900, damping: 60, mass: 0.6 });
-
-  const q = ctx.query.trim().toLowerCase();
-  const matches = useCallback(
-    (d: Deal) => {
-      if (filter === "mine" && d.owner !== ME) return false;
-      if (filter === "hot" && (!d.hot || d.stage === "won")) return false;
-      if (filter === "month" && (d.stage === "won" || d.close < 0 || d.close > 30)) return false;
-      if (!q) return true;
-      return `${d.title} ${ctx.coOf(d.co).name} ${ctx.repOf(d.owner).name}`.toLowerCase().includes(q);
-    },
-    [filter, q, ctx],
-  );
-  const visible = ctx.deals.filter(matches);
-  const openTotal = sum(ctx.deals.filter((d) => d.stage !== "won")) || 1;
-
-  const moveDeal = useCallback(
-    (id: string, to: StageId, before: string | null | "top", announce = true) => {
-      const d0 = dealsRef.current.find((x) => x.id === id);
-      if (!d0) return;
-      const changed = d0.stage !== to;
-      setDeals((ds) => {
-        const d = ds.find((x) => x.id === id);
-        if (!d) return ds;
-        const rest = ds.filter((x) => x.id !== id);
-        const nd: Deal = { ...d, stage: to, close: to === "won" && d.stage !== "won" ? 0 : d.close };
-        let idx: number;
-        if (before === "top") {
-          idx = rest.findIndex((x) => x.stage === to);
-          if (idx < 0) idx = rest.length;
-        } else if (before) {
-          idx = rest.findIndex((x) => x.id === before);
-          if (idx < 0) idx = rest.length;
-        } else {
-          let last = -1;
-          rest.forEach((x, i) => {
-            if (x.stage === to) last = i;
-          });
-          idx = last < 0 ? rest.length : last + 1;
-        }
-        rest.splice(idx, 0, nd);
-        return rest;
-      });
-      if (changed && announce) setLive(`${d0.title} moved to ${stageOf(to).label}.`);
-      return changed;
-    },
-    [setDeals],
-  );
-
-  const celebrate = useCallback(
-    (id: string) => {
-      const d = dealsRef.current.find((x) => x.id === id);
-      if (!d) return;
-      ctx.toast(`Won · ${ctx.coOf(d.co).name}, ${money(d.value)}`);
-      setPop({ id, n: Date.now() });
-      window.setTimeout(() => setPop(null), 700);
-    },
-    [ctx],
-  );
-
-  /* keep focus on a card after it re-mounts in another column */
-  useEffect(() => {
-    const id = focusAfter.current;
-    if (!id) return;
-    focusAfter.current = null;
-    boardRef.current?.querySelector<HTMLElement>(`[data-hd-deal="${id}"]`)?.focus({ preventScroll: false });
-  }, [ctx.deals]);
-
-  /* ---- drag (mouse / pen). Touch scrolls the board and uses the menu. ---- */
-  const onPointerDown = (e: ReactPointerEvent<HTMLElement>, d: Deal) => {
-    if (e.button !== 0 || e.pointerType === "touch" || (e.target as HTMLElement).closest("[data-hd-menu]")) return;
-    const el = e.currentTarget;
-    const r = el.getBoundingClientRect();
-    const start = { x: e.clientX, y: e.clientY };
-    const off = { x: e.clientX - r.left, y: e.clientY - r.top };
-    const fromStage = d.stage;
-    let active = false;
-    let overCol: StageId | null = null;
-
-    const move = (ev: PointerEvent) => {
-      if (!active) {
-        if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 6) return;
-        active = true;
-        gx.jump(r.left);
-        gy.jump(r.top);
-        sx.jump(r.left);
-        sy.jump(r.top);
-        setDrag({ id: d.id, w: r.width, dropping: false });
-        document.body.style.cursor = "grabbing";
-      }
-      gx.set(ev.clientX - off.x);
-      gy.set(ev.clientY - off.y);
-      const colEl = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>("[data-hd-col]");
-      const stage = (colEl?.dataset.hdCol as StageId | undefined) ?? null;
-      if (stage !== overCol) {
-        overCol = stage;
-        setOver(stage);
-      }
-      if (!colEl || !stage) return;
-      const sibs = [...colEl.querySelectorAll<HTMLElement>("[data-hd-deal]")].filter((c) => c.dataset.hdDeal !== d.id);
-      const beforeEl = sibs.find((c) => {
-        const b = c.getBoundingClientRect();
-        return ev.clientY < b.top + b.height / 2;
-      });
-      const before = beforeEl?.dataset.hdDeal ?? null;
-      const self = boardRef.current?.querySelector<HTMLElement>(`[data-hd-deal="${d.id}"]`);
-      const selfCol = self?.closest<HTMLElement>("[data-hd-col]")?.dataset.hdCol;
-      const next = (self?.nextElementSibling as HTMLElement | null)?.dataset.hdDeal ?? null;
-      if (selfCol !== stage || next !== before) moveDeal(d.id, stage, before, false);
-    };
-
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", up);
-      document.body.style.cursor = "";
-      setOver(null);
-      if (!active) return;
-      const cur = dealsRef.current.find((x) => x.id === d.id);
-      if (cur) setLive(`${cur.title} is in ${stageOf(cur.stage).label}.`);
-      const self = boardRef.current?.querySelector<HTMLElement>(`[data-hd-deal="${d.id}"]`);
-      const to = self?.getBoundingClientRect();
-      if (to) {
-        gx.set(to.left);
-        gy.set(to.top);
-      }
-      setDrag((s) => (s ? { ...s, dropping: true } : s));
-      window.setTimeout(() => setDrag(null), reduce ? 0 : 320);
-      if (cur && cur.stage === "won" && fromStage !== "won") celebrate(d.id);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", up);
-  };
-
-  /* ---- keyboard ---- */
-  const onCardKey = (e: ReactKeyboardEvent<HTMLElement>, d: Deal) => {
-    if (e.target !== e.currentTarget) return;
-    if (e.altKey && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
-      e.preventDefault();
-      const i = STAGES.findIndex((s) => s.id === d.stage) + (e.key === "ArrowRight" ? 1 : -1);
-      const to = STAGES[i];
-      if (!to) return;
-      focusAfter.current = d.id;
-      moveDeal(d.id, to.id, "top");
-      if (to.id === "won") celebrate(d.id);
-    } else if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      const btn = e.currentTarget.querySelector<HTMLButtonElement>("[data-hd-menu]");
-      if (btn) openMenu(btn, d.id);
-    }
-  };
-
-  /* ---- move menu ---- */
-  const openMenu = (btn: HTMLButtonElement, id: string) => {
-    const r = btn.getBoundingClientRect();
-    const w = 210;
-    const h = 232;
-    menuBtnRef.current = btn;
-    const up = r.bottom + 6 + h > window.innerHeight;
-    setMenu({ id, x: Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w)), y: up ? r.top - h - 6 : r.bottom + 6, up });
-  };
-  const closeMenu = useCallback((refocus = true) => {
-    setMenu(null);
-    if (refocus) menuBtnRef.current?.focus();
-  }, []);
-  useEffect(() => {
-    if (!menu) return;
-    const first = menuRef.current?.querySelector<HTMLButtonElement>("button:not([aria-disabled='true'])");
-    first?.focus();
-    const onDown = (e: PointerEvent) => {
-      if (menuRef.current?.contains(e.target as Node)) return;
-      if ((e.target as HTMLElement).closest?.("[data-hd-menu]")) return;
-      closeMenu(false);
-    };
-    const onClose = () => closeMenu(false);
-    window.addEventListener("pointerdown", onDown);
-    window.addEventListener("resize", onClose);
-    const sc = boardRef.current;
-    sc?.addEventListener("scroll", onClose);
-    const main = boardRef.current?.closest("[data-hd-main]");
-    main?.addEventListener("scroll", onClose);
-    return () => {
-      window.removeEventListener("pointerdown", onDown);
-      window.removeEventListener("resize", onClose);
-      sc?.removeEventListener("scroll", onClose);
-      main?.removeEventListener("scroll", onClose);
-    };
-  }, [menu, closeMenu]);
-  const onMenuKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>("button:not([aria-disabled='true'])") ?? [])];
-    const i = items.indexOf(document.activeElement as HTMLButtonElement);
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      items[(i + 1) % items.length]?.focus();
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      items[(i - 1 + items.length) % items.length]?.focus();
-    } else if (e.key === "Escape") {
-      e.stopPropagation();
-      closeMenu();
-    } else if (e.key === "Tab") closeMenu(false);
-  };
-
-  const menuDeal = menu ? ctx.deals.find((d) => d.id === menu.id) : undefined;
-  const dragDeal = drag ? ctx.deals.find((d) => d.id === drag.id) : undefined;
-  const visOpen = visible.filter((d) => d.stage !== "won");
-
-  return (
-    <>
-      <PageHead
-        eyebrow="Sell · Deals"
-        title="Pipeline"
-        sub={
-          <>
-            Drag a deal to move it a stage, or press <Kbd>Alt</Kbd> + <Kbd>←</Kbd> <Kbd>→</Kbd> on a focused card.
-          </>
-        }
-      >
-        <Magnetic className={`${BTN_PRIMARY} flex-1 sm:flex-none`} onClick={ctx.newDeal}>
-          <Plus className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" />
-          New deal
-        </Magnetic>
-      </PageHead>
-
-      <motion.div className="mb-[18px] flex flex-wrap items-center justify-between gap-x-5 gap-y-3" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, ease: EASE, delay: 0.1 }}>
-        <Seg
-          id={`${uid}-f`}
-          label="Filter deals"
-          value={filter}
-          onChange={setFilter}
-          options={[
-            { v: "all", label: "All deals" },
-            { v: "mine", label: "My deals" },
-            { v: "hot", label: "Hot" },
-            { v: "month", label: "Closing in 30 days" },
-          ]}
-        />
-        <p className="text-sm text-muted-foreground">
-          <b className="font-bold text-foreground">
-            <Num value={visible.length} fmt={(v) => `${Math.round(v)}`} duration={0.6} />
-          </b>{" "}
-          deals ·{" "}
-          <b className="font-bold text-foreground">
-            <Num value={weighted(visOpen) / 1000} fmt={(v) => `$${v.toFixed(1)}k`} duration={0.8} />
-          </b>{" "}
-          weighted
-        </p>
-      </motion.div>
-
-      <div ref={boardRef} className="hd-scroll -mx-4 overflow-x-auto px-4 pb-1.5 sm:mx-0 sm:px-0" style={{ scrollSnapType: drag ? "none" : "x mandatory" }}>
-        <div className="grid grid-cols-[repeat(5,minmax(228px,1fr))] lg:grid-cols-[repeat(5,minmax(208px,1fr))] items-start gap-3.5">
-          {STAGES.map((s, ci) => {
-            const inCol = visible.filter((d) => d.stage === s.id);
-            const all = ctx.deals.filter((d) => d.stage === s.id);
-            const share = s.id === "won" ? Math.min(1, sum(all) / (openTotal + sum(all))) : sum(all) / openTotal;
-            const isOver = over === s.id;
-            return (
-              <motion.section
-                key={s.id}
-                data-hd-col={s.id}
-                aria-labelledby={`${uid}-col-${s.id}`}
-                className="flex min-h-[440px] snap-start flex-col rounded-[14px] p-3 transition-[background-color,box-shadow] duration-200"
-                style={{
-                  background: isOver ? "var(--hd-soft)" : "var(--muted)",
-                  boxShadow: `inset 0 3px 0 ${stageColor(s.id)}, inset 0 0 0 ${isOver ? 2 : 1}px ${isOver ? "var(--hd-a400)" : "var(--border)"}`,
-                }}
-                initial={{ opacity: 0, y: 28, scale: 0.985 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                transition={{ duration: 0.6, ease: EASE, delay: 0.1 + ci * 0.07 }}
-              >
-                <div className="grid grid-cols-[auto_1fr_auto] items-center gap-x-2.5 gap-y-0.5 px-1 pb-3 pt-1">
-                  <span className="h-2.5 w-2.5 rounded-full" style={{ background: stageColor(s.id) }} aria-hidden="true" />
-                  <h2 id={`${uid}-col-${s.id}`} className="text-[15px] font-bold">
-                    {s.label}
-                  </h2>
-                  <span className="min-w-7 rounded-full bg-card px-2 py-0.5 text-center text-[12.5px] font-bold shadow-[inset_0_0_0_1px_var(--border)]" aria-label={`${inCol.length} deals`}>
-                    <Num value={inCol.length} fmt={(v) => `${Math.round(v)}`} duration={0.6} delay={0.3 + ci * 0.07} />
-                  </span>
-                  <span className="col-start-2 col-end-4 text-[13px] font-semibold text-muted-foreground">
-                    <Num value={sum(inCol) / 1000} fmt={(v) => `$${v.toFixed(1)}k`} duration={0.9} delay={0.3 + ci * 0.07} />
-                  </span>
-                  <span className="col-span-3 mt-2 h-1 overflow-hidden rounded-full bg-border" aria-hidden="true">
-                    <motion.i className="block h-full origin-left rounded-full" style={{ background: stageColor(s.id) }} initial={{ scaleX: 0 }} animate={{ scaleX: share }} transition={{ duration: 0.9, ease: EASE, delay: 0.4 + ci * 0.06 }} />
-                  </span>
-                </div>
-                <div className="grid flex-1 content-start gap-3" style={{ minHeight: 60 }}>
-                  {inCol.map((d) => {
-                    const dragging = drag?.id === d.id;
-                    const popping = pop?.id === d.id;
-                    return (
-                      <motion.article
-                        key={d.id}
-                        layoutId={`${uid}-${d.id}`}
-                        layout="position"
-                        data-hd-deal={d.id}
-                        tabIndex={0}
-                        aria-label={`${d.title}, ${ctx.coOf(d.co).name}. ${money(d.value)}. ${s.label}${d.hot ? ", hot" : ""}. ${dueLabel(d).text}. Owner ${ctx.repOf(d.owner).name}.`}
-                        onPointerDown={(e) => onPointerDown(e, d)}
-                        onKeyDown={(e) => onCardKey(e, d)}
-                        onDragStart={(e) => e.preventDefault()}
-                        className="hd-deal relative rounded-xl bg-card px-[13px] pb-[11px] pt-[13px] shadow-[inset_0_0_0_1px_var(--border),var(--hd-shadow)]"
-                        initial={false}
-                        animate={popping ? { scale: [1, 1.05, 0.99, 1], opacity: dragging ? 0.35 : 1 } : { scale: 1, opacity: dragging ? 0.35 : 1 }}
-                        transition={{ layout: { duration: 0.5, ease: EASE_IO }, scale: { duration: 0.6 }, opacity: { duration: 0.15 } }}
-                      >
-                        <DealBody
-                          d={d}
-                          ctx={ctx}
-                          menuBtn={
-                            <button
-                              type="button"
-                              data-hd-menu
-                              aria-label={`Move “${d.title}”`}
-                              aria-haspopup="menu"
-                              aria-expanded={menu?.id === d.id}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (menu?.id === d.id) closeMenu();
-                                else openMenu(e.currentTarget, d.id);
-                              }}
-                              className="grid h-[30px] w-[30px] shrink-0 place-items-center self-start rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
-                            >
-                              <Ellipsis className="h-[18px] w-[18px]" aria-hidden="true" />
-                            </button>
-                          }
-                        />
-                      </motion.article>
-                    );
-                  })}
-                  {inCol.length === 0 && <p className="rounded-[14px] px-2.5 py-[22px] text-center text-[13px] text-[var(--hd-faint)] shadow-[inset_0_0_0_1.5px_var(--border)]">Drop a deal here</p>}
-                </div>
-              </motion.section>
-            );
-          })}
-        </div>
-      </div>
-      <p className="sr-only" aria-live="polite">
-        {live}
-      </p>
-
-      {overlay &&
-        createPortal(
-          <>
-            {drag && dragDeal && (
-              <motion.div
-                aria-hidden="true"
-                className="pointer-events-none fixed left-0 top-0 z-[70] cursor-grabbing rounded-xl bg-card px-[13px] pb-[11px] pt-[13px] shadow-[inset_0_0_0_1px_var(--border),0_30px_60px_-20px_rgb(0_0_0/.45)]"
-                style={{ x: sx, y: sy, width: drag.w }}
-                initial={{ rotate: 0, scale: 1 }}
-                animate={drag.dropping ? { rotate: 0, scale: 1 } : { rotate: 2.5, scale: 1.04 }}
-                transition={{ duration: 0.25, ease: EASE }}
-              >
-                <DealBody d={dragDeal} ctx={ctx} menuBtn={<span className="grid h-[30px] w-[30px] place-items-center text-muted-foreground"><Ellipsis className="h-[18px] w-[18px]" /></span>} />
-              </motion.div>
-            )}
-            <AnimatePresence>
-              {menu && menuDeal && (
-                <motion.div
-                  ref={menuRef}
-                  role="menu"
-                  aria-label="Move deal"
-                  onKeyDown={onMenuKey}
-                  className="fixed z-[75] w-[210px] rounded-[14px] bg-card p-1.5 shadow-[var(--hd-pop)]"
-                  style={{ left: menu.x, top: menu.y, transformOrigin: menu.up ? "100% 100%" : "100% 0" }}
-                  initial={{ opacity: 0, scale: 0.92, y: menu.up ? 6 : -6 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.15 } }}
-                  transition={{ type: "spring", stiffness: 520, damping: 30 }}
-                >
-                  <p className="px-2.5 pb-1 pt-1.5 text-[11.5px] font-bold uppercase tracking-[0.06em] text-[var(--hd-faint)]">Move to</p>
-                  {STAGES.map((s, i) => {
-                    const cur = s.id === menuDeal.stage;
-                    return (
-                      <motion.button
-                        key={s.id}
-                        type="button"
-                        role="menuitem"
-                        tabIndex={-1}
-                        aria-disabled={cur}
-                        initial={{ opacity: 0, x: 8 }}
-                        animate={{ opacity: 1, x: 0 }}
-                        transition={{ duration: 0.25, delay: i * 0.03 }}
-                        onClick={() => {
-                          if (cur) return;
-                          const id = menuDeal.id;
-                          closeMenu(false);
-                          focusAfter.current = id;
-                          moveDeal(id, s.id, "top");
-                          if (s.id === "won") celebrate(id);
-                        }}
-                        className={`flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-[9px] text-left text-sm font-semibold ${cur ? "cursor-default text-[var(--hd-faint)]" : "hover:bg-[var(--hd-soft)] focus-visible:bg-[var(--hd-soft)]"}`}
-                      >
-                        <span className="h-2.5 w-2.5 rounded-full" style={{ background: stageColor(s.id) }} aria-hidden="true" />
-                        {s.label}
-                        {cur ? " · current" : ""}
-                      </motion.button>
-                    );
-                  })}
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </>,
-          overlay,
-        )}
-    </>
-  );
-}
-
-function Kbd({ children }: { children: ReactNode }) {
-  return <kbd className="rounded-md bg-card px-1.5 py-px font-[inherit] text-[11.5px] font-semibold shadow-[inset_0_0_0_1px_var(--hd-hair-strong)]">{children}</kbd>;
 }
 
 /* ============================================================= REPORTS */
@@ -2806,6 +2198,7 @@ const resample = (ys: number[]) => {
   return Array.from({ length: M }, (_, j) => f((j / (M - 1)) * (ys.length - 1)));
 };
 const niceMax = (v: number) => {
+  if (v <= 0) return 100_000;
   const raw = (v * 1.06) / 4;
   const mag = Math.pow(10, Math.floor(Math.log10(raw)));
   const n = raw / mag;
@@ -3011,6 +2404,7 @@ function ReportsView({ ctx, store }: { ctx: Ctx; store: StoreData }) {
   /* produk terlaris pada rentang */
   const rows = store.products
     .map((p) => ({ p, q: cur.units[p.id] ?? 0, v: (cur.units[p.id] ?? 0) * p.price }))
+    .filter((r) => r.q > 0)
     .sort((a, b) => b.v - a.v)
     .slice(0, 6);
   const top = rows[0]?.v || 1;
@@ -3059,8 +2453,14 @@ function ReportsView({ ctx, store }: { ctx: Ctx; store: StoreData }) {
               <Num value={kp.value} fmt={kp.fmt} duration={1.1} />
             </p>
             <p className="mt-2.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] font-semibold text-muted-foreground">
-              <Trend up={kp.d >= 0}>{Math.abs(kp.d)}%</Trend>
-              vs {n} hari sebelumnya
+              {prev.trx > 0 ? (
+                <>
+                  <Trend up={kp.d >= 0}>{Math.abs(kp.d)}%</Trend>
+                  vs {n} hari sebelumnya
+                </>
+              ) : (
+                "Belum ada pembanding"
+              )}
             </p>
           </motion.article>
         ))}
@@ -3200,6 +2600,7 @@ function ReportsView({ ctx, store }: { ctx: Ctx; store: StoreData }) {
                 </span>
               </motion.li>
             ))}
+            {rows.length === 0 && <li className="text-[13.5px] text-[var(--hd-faint)]">Belum ada penjualan pada rentang ini.</li>}
           </ol>
         </motion.article>
 
@@ -3449,113 +2850,135 @@ function ExpenseDialog({ open, onClose, onSave }: { open: boolean; onClose: () =
   );
 }
 
-/* ============================================================ NEW DEAL */
+/* ============================================================ FILE DATA */
 
-function NewDealDialog({ open, onClose, onSave }: { open: boolean; onClose: () => void; onSave: (d: { title: string; co: string; value: number; stage: StageId; hot: boolean }) => void }) {
-  const uid = useId();
-  const firstRef = useRef<HTMLInputElement>(null);
-  const boxRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const t = setTimeout(() => firstRef.current?.focus(), 30);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-      if (e.key === "Tab" && boxRef.current) {
-        const f = [...boxRef.current.querySelectorAll<HTMLElement>("input,select,button")];
-        const a = f[0];
-        const b = f[f.length - 1];
-        if (e.shiftKey && document.activeElement === a) {
-          e.preventDefault();
-          b?.focus();
-        } else if (!e.shiftKey && document.activeElement === b) {
-          e.preventDefault();
-          a?.focus();
-        }
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      clearTimeout(t);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open, onClose]);
+/** Semua data toko yang ikut disimpan ke file (warna & mode tampilan tetap milik perangkat). */
+interface Snapshot {
+  products: Product[];
+  sales: Sale[];
+  history: DayStat[];
+  expenses: Expense[];
+  alerts: StockAlerts;
+  /** Target omzet bulanan, dalam juta Rupiah. */
+  goal: number;
+}
 
-  const submit = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const f = new FormData(e.currentTarget);
-    const title = String(f.get("title") ?? "").trim();
-    const co = String(f.get("co") ?? "").trim();
-    if (!title || !co) return;
-    onSave({ title, co, value: Math.max(100, Math.round(Number(f.get("value")) || 0)), stage: (String(f.get("stage")) as StageId) || "lead", hot: f.get("hot") === "on" });
+const BACKUP_APP = "smart-store";
+const BACKUP_VERSION = 1;
+const GOAL_MIN = 5;
+const GOAL_MAX = 100;
+
+const packBackup = (data: Snapshot, at: Date, indent?: number) => JSON.stringify({ app: BACKUP_APP, version: BACKUP_VERSION, savedAt: at.toISOString(), data }, null, indent);
+
+function downloadBackup(data: Snapshot): string {
+  const now = new Date();
+  const name = `smart-store-${isoDate(now)}-${two(now.getHours())}${two(now.getMinutes())}.json`;
+  const url = URL.createObjectURL(new Blob([packBackup(data, now, 2)], { type: "application/json" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
+  return name;
+}
+
+/** Baca file simpanan. Setiap isian diperiksa; satu saja rusak, seluruh file ditolak supaya data toko tidak setengah jadi. */
+function parseBackup(text: string): { savedAt: Date; data: Snapshot } {
+  type Obj = Record<string, unknown>;
+  const bad = (what: string): never => {
+    throw new Error(`File rusak: ${what} tidak terbaca.`);
   };
+  const obj = (v: unknown, what: string): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : bad(what));
+  const list = (v: unknown, what: string): Obj[] => (Array.isArray(v) ? v.map((x) => obj(x, what)) : bad(what));
+  const str = (v: unknown, what: string): string => (typeof v === "string" && v.trim() ? v : bad(what));
+  const num = (v: unknown, what: string): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : bad(what));
+  const bool = (v: unknown, what: string): boolean => (typeof v === "boolean" ? v : bad(what));
+  const date = (v: unknown, what: string): Date => {
+    const d = new Date(str(v, what));
+    return d.getFullYear() >= 2000 ? d : bad(what);
+  };
+  const oneOf = <T extends string>(v: unknown, all: readonly T[], what: string): T => all.find((x) => x === v) ?? bad(what);
+  const nums = <T extends string>(v: unknown, keys: readonly T[], what: string) => {
+    const o = obj(v, what);
+    return Object.fromEntries(keys.map((k) => [k, num(o[k], what)])) as Record<T, number>;
+  };
+  const uniq = <T extends { id: string }>(rows: T[], what: string): T[] => (new Set(rows.map((r) => r.id)).size === rows.length ? rows : bad(what));
 
-  return (
-    <AnimatePresence>
-      {open && (
-        <motion.div className="fixed inset-0 z-[80] grid place-items-center p-4" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }}>
-          <button type="button" tabIndex={-1} aria-label="Close dialog" className="absolute inset-0 cursor-default bg-[var(--hd-scrim)] backdrop-blur-[3px]" onClick={onClose} />
-          <motion.div
-            ref={boxRef}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby={`${uid}-t`}
-            className="relative w-[min(460px,100%)] rounded-[18px] bg-card text-foreground shadow-[0_0_0_1px_var(--border),0_30px_80px_-20px_rgb(0_0_0/.45)]"
-            initial={{ opacity: 0, y: 14, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 8, scale: 0.98 }}
-            transition={{ duration: 0.35, ease: EASE }}
-          >
-            <form onSubmit={submit} className="grid gap-3.5 p-6">
-              <h2 id={`${uid}-t`} className="text-xl font-extrabold tracking-[-0.035em]">
-                New deal
-              </h2>
-              <label className="grid gap-1.5 text-[13px] font-bold text-muted-foreground">
-                Deal name
-                <input ref={firstRef} name="title" required maxLength={50} placeholder="e.g. Annual renewal, 40 seats" className="hd-field" />
-              </label>
-              <label className="grid gap-1.5 text-[13px] font-bold text-muted-foreground">
-                Company
-                <input name="co" required maxLength={40} list={`${uid}-co`} placeholder="Company name" className="hd-field" />
-                <datalist id={`${uid}-co`}>
-                  {Object.values(COMPANIES).map((c) => (
-                    <option key={c.name} value={c.name} />
-                  ))}
-                </datalist>
-              </label>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="grid gap-1.5 text-[13px] font-bold text-muted-foreground">
-                  Value (USD)
-                  <input name="value" type="number" min={100} max={2000000} step={100} required defaultValue={12000} inputMode="numeric" className="hd-field" />
-                </label>
-                <label className="grid gap-1.5 text-[13px] font-bold text-muted-foreground">
-                  Stage
-                  <select name="stage" defaultValue="lead" className="hd-field">
-                    {OPEN_STAGES.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-              <label className="inline-flex items-center gap-2.5 text-sm font-semibold">
-                <input type="checkbox" name="hot" className="h-[18px] w-[18px] accent-[var(--hd-a700)]" />
-                Mark as hot
-              </label>
-              <div className="mt-1.5 flex justify-end gap-2.5">
-                <button type="button" onClick={onClose} className={BTN_GHOST}>
-                  Cancel
-                </button>
-                <button type="submit" className={BTN_PRIMARY}>
-                  Add deal
-                </button>
-              </div>
-            </form>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
-  );
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error("File ini bukan file simpanan Smart Store.");
+  }
+  const root = raw as Obj | null;
+  if (!root || typeof root !== "object" || root.app !== BACKUP_APP) throw new Error("File ini bukan file simpanan Smart Store.");
+  if (root.version !== BACKUP_VERSION) throw new Error("File dibuat oleh versi Smart Store yang berbeda.");
+
+  const d = obj(root.data, "data toko");
+  const cats = Object.keys(CAT_COLOR) as Cat[];
+  const methods = METHODS.map((m) => m.v);
+  const al = obj(d.alerts, "pengaturan stok");
+  return {
+    savedAt: date(root.savedAt, "tanggal simpan"),
+    data: {
+      products: uniq(
+        list(d.products, "daftar barang").map((p) => ({
+          id: str(p.id, "barang"),
+          name: str(p.name, "nama barang"),
+          unit: str(p.unit, "satuan barang"),
+          cat: oneOf(p.cat, cats, "kategori barang"),
+          price: num(p.price, "harga jual"),
+          cost: num(p.cost, "harga modal"),
+          stock: num(p.stock, "stok"),
+          min: num(p.min, "stok minimum"),
+        })),
+        "daftar barang",
+      ),
+      sales: uniq(
+        list(d.sales, "transaksi").map((s) => {
+          const lines = list(s.lines, "isi transaksi").map((l) => ({
+            pid: str(l.pid, "isi transaksi"),
+            name: str(l.name, "isi transaksi"),
+            qty: num(l.qty, "isi transaksi"),
+            price: num(l.price, "isi transaksi"),
+            cost: num(l.cost, "isi transaksi"),
+          }));
+          return { id: str(s.id, "transaksi"), no: num(s.no, "transaksi"), code: str(s.code, "kode transaksi"), at: date(s.at, "waktu transaksi"), lines, total: totalOf(lines), method: oneOf(s.method, methods, "metode bayar") };
+        }),
+        "transaksi",
+      ),
+      history: list(d.history, "riwayat harian").map((h) => {
+        const units = obj(h.units, "riwayat harian");
+        return {
+          date: date(h.date, "riwayat harian"),
+          omzet: num(h.omzet, "riwayat harian"),
+          /* laba boleh minus: barang bisa dijual di bawah modal */
+          laba: typeof h.laba === "number" && Number.isFinite(h.laba) ? h.laba : bad("riwayat harian"),
+          trx: num(h.trx, "riwayat harian"),
+          items: num(h.items, "riwayat harian"),
+          units: nums(units, Object.keys(units), "riwayat harian"),
+          method: nums(h.method, methods, "riwayat harian"),
+          cat: nums(h.cat, cats, "riwayat harian"),
+        };
+      }),
+      expenses: uniq(
+        list(d.expenses, "pengeluaran").map((e) => ({
+          id: str(e.id, "pengeluaran"),
+          label: str(e.label, "pengeluaran"),
+          amount: num(e.amount, "pengeluaran"),
+          cat: oneOf(
+            e.cat,
+            EXP_CATS.map((x) => x.v),
+            "kategori pengeluaran",
+          ),
+          at: date(e.at, "tanggal pengeluaran"),
+        })),
+        "pengeluaran",
+      ),
+      alerts: { low: bool(al.low, "pengaturan stok"), out: bool(al.out, "pengaturan stok"), onSale: bool(al.onSale, "pengaturan stok"), defaultMin: num(al.defaultMin, "pengaturan stok") },
+      goal: Math.min(GOAL_MAX, Math.max(GOAL_MIN, num(d.goal, "target omzet"))),
+    },
+  };
 }
 
 /* ============================================================== SETTINGS */
@@ -3569,54 +2992,253 @@ interface Ramp {
   a100: string;
 }
 
-/** The template's four accents, each a full ramp (app.css). Petrol is the house default. */
+/** Pilihan warna tema, masing-masing satu ramp lengkap. Toska adalah bawaan. */
 const ACCENTS: Record<PresetId, { label: string; ramp: Ramp }> = {
-  petrol: { label: "Petrol", ramp: { a950: "#0a3338", a800: "#0d4f57", a700: "#12707a", a600: "#198591", a400: "#55b4bc", a100: "#dff1f1" } },
-  indigo: { label: "Indigo", ramp: { a950: "#1d2166", a800: "#2b3196", a700: "#3f47c4", a600: "#5058d6", a400: "#8c92ec", a100: "#e8e9fb" } },
-  berry: { label: "Berry", ramp: { a950: "#4a1230", a800: "#74204b", a700: "#a8336b", a600: "#bd4580", a400: "#e08bb3", a100: "#fbe8f1" } },
-  ochre: { label: "Ochre", ramp: { a950: "#3f2504", a800: "#6b3f07", a700: "#9a5b0b", a600: "#b06c12", a400: "#e0a24e", a100: "#fbf0df" } },
+  petrol: { label: "Toska", ramp: { a950: "#0a3338", a800: "#0d4f57", a700: "#12707a", a600: "#198591", a400: "#55b4bc", a100: "#dff1f1" } },
+  green: { label: "Hijau", ramp: { a950: "#0b3320", a800: "#12532f", a700: "#1c7a45", a600: "#268f54", a400: "#62bd8a", a100: "#e0f3e7" } },
+  indigo: { label: "Biru", ramp: { a950: "#1d2166", a800: "#2b3196", a700: "#3f47c4", a600: "#5058d6", a400: "#8c92ec", a100: "#e8e9fb" } },
+  violet: { label: "Ungu", ramp: { a950: "#34185c", a800: "#54278f", a700: "#7a3cc0", a600: "#8c50d1", a400: "#ba93ea", a100: "#f2e9fb" } },
+  berry: { label: "Pink", ramp: { a950: "#4a1230", a800: "#74204b", a700: "#a8336b", a600: "#bd4580", a400: "#e08bb3", a100: "#fbe8f1" } },
+  red: { label: "Merah", ramp: { a950: "#4a1414", a800: "#7a2020", a700: "#b23333", a600: "#c74545", a400: "#e98d8d", a100: "#fce9e8" } },
+  ochre: { label: "Oranye", ramp: { a950: "#3f2504", a800: "#6b3f07", a700: "#9a5b0b", a600: "#b06c12", a400: "#e0a24e", a100: "#fbf0df" } },
+  slate: { label: "Abu", ramp: { a950: "#1e2a35", a800: "#33434f", a700: "#4c6070", a600: "#5d7284", a400: "#9aadbc", a100: "#e8edf1" } },
 };
 const PRESET_IDS = Object.keys(ACCENTS) as PresetId[];
 const accentIdOf = (hex: string): AccentId => PRESET_IDS.find((k) => ACCENTS[k].ramp.a700.toLowerCase() === hex.trim().toLowerCase()) ?? "custom";
 
-const PREFS: { id: PrefId; label: string; sub: string }[] = [
-  { id: "moves", label: "Deal moves", sub: "When a deal you own changes stage" },
-  { id: "digest", label: "Daily digest", sub: "A morning summary of today’s activities" },
-  { id: "stalled", label: "Stalled deals", sub: "No touch in 14 days" },
-  { id: "mentions", label: "Mentions", sub: "When a teammate @mentions you" },
-];
+type Period = "bulan" | "tahun";
+const fmtMonthShort = new Intl.DateTimeFormat("id-ID", { month: "short" });
+const fmtMonthLong = new Intl.DateTimeFormat("id-ID", { month: "long" });
+const fmtFull = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "long", year: "numeric" });
 
-interface Profile {
-  name: string;
-  role: string;
-  email: string;
+/** Ringkasan satu bulan atau satu tahun; panah berpindah ke periode sebelumnya. */
+function StatsCard({ uid, store }: { uid: string; store: StoreData }) {
+  const [period, setPeriod] = useState<Period>("bulan");
+  const [back, setBack] = useState(0);
+  const [pick, setPick] = useState<number | null>(null);
+  const barRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const days = useDays(store);
+  const monthly = period === "bulan";
+
+  const now = new Date();
+  const startAt = (b: number) => (monthly ? new Date(now.getFullYear(), now.getMonth() - b, 1) : new Date(now.getFullYear() - b, 0, 1));
+  const start = startAt(back);
+  const end = startAt(back - 1);
+  /* [dari, sampai): hari pertama ikut, hari terakhir tidak */
+  const between = (a: Date, b: Date) => sumRange(days, dayIndex(b) + 1, dayIndex(a));
+  const cur = between(start, end);
+  const spent = store.expenses.filter((e) => e.at >= start && e.at < end).reduce((a, e) => a + e.amount, 0);
+  const net = cur.laba - spent;
+
+  /* catatan tertua menentukan sejauh mana panah bisa mundur */
+  let oldest = startOfDay(now);
+  for (const d of days) if (d.trx > 0 && d.date < oldest) oldest = d.date;
+  for (const e of store.expenses) if (e.at < oldest) oldest = startOfDay(e.at);
+  const maxBack = monthly ? (now.getFullYear() - oldest.getFullYear()) * 12 + now.getMonth() - oldest.getMonth() : now.getFullYear() - oldest.getFullYear();
+
+  /* pembanding hanya tampil kalau periode sebelumnya tercatat penuh */
+  const prevStart = startAt(back + 1);
+  const prevEnd = new Date(prevStart);
+  if (back === 0) prevEnd.setDate(prevEnd.getDate() + dayIndex(start) + 1);
+  const prev = between(prevStart, back === 0 && prevEnd < start ? prevEnd : start);
+  const growth = prevStart >= oldest && prev.omzet > 0 ? pct(cur.omzet, prev.omzet) : null;
+
+  const bars = monthly
+    ? Array.from({ length: new Date(end.getTime() - 1).getDate() }, (_, i) => {
+        const at = new Date(start.getFullYear(), start.getMonth(), i + 1);
+        return { at, v: days[dayIndex(at)]?.omzet ?? 0, name: `${fmtWeekdayLong.format(at)}, ${fmtDay.format(at)}`, tick: i === 0 || (i + 1) % 5 === 0 ? String(i + 1) : "" };
+      })
+    : Array.from({ length: 12 }, (_, i) => {
+        const at = new Date(start.getFullYear(), i, 1);
+        return { at, v: between(at, new Date(start.getFullYear(), i + 1, 1)).omzet, name: fmtMonth.format(at), tick: fmtMonthShort.format(at) };
+      });
+  const max = Math.max(...bars.map((b) => b.v), 1);
+  const top = bars.reduce((a, b) => (b.v > a.v ? b : a));
+  const nowBar = back === 0 ? (monthly ? now.getDate() - 1 : now.getMonth()) : -1;
+  const sel = pick !== null && pick < bars.length ? pick : bars.indexOf(top);
+  const best = store.products
+    .map((p) => ({ p, q: cur.units[p.id] ?? 0 }))
+    .filter((x) => x.q > 0)
+    .sort((a, b) => b.q * b.p.price - a.q * a.p.price)[0];
+
+  const count = (v: number) => Math.round(v).toLocaleString("id-ID");
+  const rows: { k: string; v: string; tone?: string }[] = [
+    { k: "Laba kotor", v: rp(cur.laba) },
+    { k: "Pengeluaran", v: rp(spent) },
+    { k: "Laba bersih", v: rp(net), tone: net < 0 ? "text-[var(--hd-rose)]" : "text-[var(--hd-good)]" },
+    { k: "Transaksi", v: count(cur.trx) },
+    { k: "Item terjual", v: count(cur.items) },
+    { k: "Rata-rata belanja", v: rp(cur.trx ? cur.omzet / cur.trx : 0) },
+  ];
+  /* periode ini baru tercatat sebagian */
+  const partial = start < oldest && (cur.trx > 0 || spent > 0);
+  const label = monthly ? fmtMonth.format(start) : String(start.getFullYear());
+  const move = (b: number) => {
+    setBack(b);
+    setPick(null);
+  };
+  const onBarKey = (e: ReactKeyboardEvent<HTMLElement>) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const next = Math.min(bars.length - 1, Math.max(0, sel + step));
+    setPick(next);
+    barRefs.current[next]?.focus();
+  };
+
+  return (
+    <motion.article {...land(0)} className="hd-card md:col-span-2" aria-labelledby={`${uid}-h-stat`}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id={`${uid}-h-stat`} className={CARD_TITLE}>
+          Ringkasan {period}
+        </h2>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Seg
+            id={`${uid}-period`}
+            label="Periode ringkasan"
+            value={period}
+            onChange={(p) => {
+              setPeriod(p);
+              move(0);
+            }}
+            options={[
+              { v: "bulan", label: "Bulan" },
+              { v: "tahun", label: "Tahun" },
+            ]}
+          />
+          <div className="flex items-center">
+            <button type="button" className={`${ICON_BTN} disabled:pointer-events-none disabled:opacity-35`} disabled={back >= maxBack} onClick={() => move(back + 1)} aria-label={monthly ? "Bulan sebelumnya" : "Tahun sebelumnya"}>
+              <ChevronLeft className="h-5 w-5" strokeWidth={1.9} aria-hidden="true" />
+            </button>
+            <span className="min-w-[124px] text-center text-sm font-bold" aria-live="polite">
+              {label}
+            </span>
+            <button type="button" className={`${ICON_BTN} disabled:pointer-events-none disabled:opacity-35`} disabled={back === 0} onClick={() => move(back - 1)} aria-label={monthly ? "Bulan berikutnya" : "Tahun berikutnya"}>
+              <ChevronRight className="h-5 w-5" strokeWidth={1.9} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-5 grid gap-x-10 gap-y-6 lg:grid-cols-2">
+        <div className="min-w-0">
+          <p className="text-sm font-semibold text-muted-foreground">Omzet</p>
+          <p className="mt-1 text-[clamp(30px,4vw,42px)] font-extrabold leading-tight tracking-[-0.045em]">{rp(cur.omzet)}</p>
+          {growth !== null && (
+            <p className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[13px] font-semibold text-muted-foreground">
+              <Trend up={growth >= 0}>{Math.abs(growth)}%</Trend>
+              {back === 0 ? `vs tanggal yang sama ${period} lalu` : `vs ${period} sebelumnya`}
+            </p>
+          )}
+          <dl className="mt-5 grid grid-cols-2 gap-x-5 gap-y-4 sm:grid-cols-3">
+            {rows.map((r) => (
+              <div key={r.k} className="min-w-0">
+                <dt className="text-[13px] font-semibold text-muted-foreground">{r.k}</dt>
+                <dd className={`mt-0.5 text-[17px] font-extrabold tracking-[-0.02em] ${r.tone ?? ""}`}>{r.v}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+
+        <div className="flex min-w-0 flex-col">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+            <p className="text-sm font-semibold text-muted-foreground">Omzet per {monthly ? "hari" : "bulan"}</p>
+            {cur.omzet > 0 && (
+              <p className="text-[13px] text-muted-foreground">
+                {bars[sel]!.name}: <b className="font-extrabold text-foreground">{rp(bars[sel]!.v)}</b>
+              </p>
+            )}
+          </div>
+          {cur.omzet > 0 ? (
+            <ol className={`mt-3 grid h-[190px] ${monthly ? "gap-0.5" : "gap-1.5"}`} style={{ gridTemplateColumns: `repeat(${bars.length},minmax(0,1fr))` }} aria-label={`Omzet ${label} per ${monthly ? "hari" : "bulan"}`} onKeyDown={onBarKey}>
+              {bars.map((b, i) => (
+                <li key={b.at.getTime()} className="grid min-w-0 grid-rows-[minmax(0,1fr)_18px] gap-1.5">
+                  <button
+                    ref={(el) => {
+                      barRefs.current[i] = el;
+                    }}
+                    type="button"
+                    tabIndex={i === sel ? 0 : -1}
+                    aria-pressed={i === sel}
+                    aria-label={`${b.name}: ${rp(b.v)}`}
+                    onClick={() => setPick(i)}
+                    onFocus={() => setPick(i)}
+                    onPointerEnter={(e) => e.pointerType === "mouse" && setPick(i)}
+                    className="flex min-h-0 items-end justify-center rounded-t-[4px] border-b border-border"
+                  >
+                    <span
+                      className="block w-full max-w-[28px] rounded-t-[4px] transition-opacity"
+                      style={{ height: b.v ? `max(2px,${(b.v / max) * 100}%)` : 0, background: "var(--hd-ink-accent)", opacity: i === sel ? 1 : 0.5 }}
+                    />
+                  </button>
+                  <span aria-hidden="true" className={`flex justify-center whitespace-nowrap text-[11px] ${i === nowBar ? "font-extrabold text-foreground" : "font-semibold text-[var(--hd-faint)]"}`}>
+                    {b.tick}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p className="mt-3 grid min-h-[120px] flex-1 place-items-center rounded-xl bg-muted px-4 text-center text-sm text-muted-foreground">Belum ada penjualan di {label}.</p>
+          )}
+        </div>
+      </div>
+
+      {(best || partial) && (
+        <div className="mt-5 flex flex-wrap gap-x-8 gap-y-1.5 border-t border-border pt-4 text-[13.5px] text-muted-foreground">
+          {best && (
+            <p>
+              Produk terlaris:{" "}
+              <b className="font-bold text-foreground">
+                {best.p.name} ({count(best.q)} {best.p.unit})
+              </b>
+            </p>
+          )}
+          {top.v > 0 && (
+            <p>
+              {monthly ? "Hari" : "Bulan"} terbaik: <b className="font-bold text-foreground">{monthly ? `${fmtWeekdayLong.format(top.at)}, ${fmtDay.format(top.at)}` : fmtMonthLong.format(top.at)}</b>
+            </p>
+          )}
+          {partial && <p>Data tercatat mulai {fmtFull.format(oldest)}.</p>}
+        </div>
+      )}
+    </motion.article>
+  );
 }
 
 interface SettingsProps {
   uid: string;
+  store: StoreData;
   themePick: ThemePick;
   onTheme: (t: ThemePick) => void;
-  theme: Theme;
   accentId: AccentId;
   customAccent: string;
   onAccent: (a: AccentId) => void;
-  profile: Profile;
-  onProfile: (p: Profile) => void;
-  prefs: Record<PrefId, boolean>;
-  onPref: (id: PrefId, on: boolean) => void;
   goal: number;
   onGoal: (k: number) => void;
+  /** Browser menolak menyimpan otomatis. */
+  saveFailed: boolean;
+  onSave: () => void;
+  onImport: (data: Snapshot) => void;
+  onClear: (withProducts: boolean) => void;
 }
 
-function SettingsView({ uid, themePick, onTheme, theme, accentId, customAccent, onAccent, profile, onProfile, prefs, onPref, goal, onGoal }: SettingsProps) {
-  const [draft, setDraft] = useState<Profile>(profile);
-  useEffect(() => setDraft(profile), [profile]);
+function SettingsView({ uid, store, themePick, onTheme, accentId, customAccent, onAccent, goal, onGoal, saveFailed, onSave, onImport, onClear }: SettingsProps) {
   const swatchRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const importRef = useRef<HTMLButtonElement>(null);
+  const [incoming, setIncoming] = useState<{ name: string; savedAt: Date; data: Snapshot } | null>(null);
+  const [fileError, setFileError] = useState("");
+  const clearRef = useRef<HTMLButtonElement>(null);
+  const [clearing, setClearing] = useState(false);
+  const [withProducts, setWithProducts] = useState(false);
+  const closeClear = useCallback(() => {
+    setClearing(false);
+    clearRef.current?.focus();
+  }, []);
   const options: { id: AccentId; label: string; color: string }[] = [
     ...PRESET_IDS.map((k) => ({ id: k as AccentId, label: ACCENTS[k].label, color: ACCENTS[k].ramp.a700 })),
-    ...(accentId === "custom" ? [{ id: "custom" as AccentId, label: "Custom", color: customAccent }] : []),
+    ...(accentId === "custom" ? [{ id: "custom" as AccentId, label: "Khusus", color: customAccent }] : []),
   ];
-  const me: Rep = { id: ME, name: profile.name, tint: REP_BASE[0]!.tint };
 
   const onSwatchKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
@@ -3632,77 +3254,45 @@ function SettingsView({ uid, themePick, onTheme, theme, accentId, customAccent, 
     swatchRefs.current[i]?.focus();
   };
 
-  const save = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const name = draft.name.trim().slice(0, 40);
-    if (!name) return;
-    onProfile({ name, role: draft.role.trim().slice(0, 40), email: draft.email.trim() });
+  const readFile = async (file: File) => {
+    setFileError("");
+    try {
+      setIncoming({ name: file.name, ...parseBackup(await file.text()) });
+    } catch (e) {
+      setFileError(e instanceof Error ? e.message : "File tidak bisa dibaca.");
+    }
   };
-
-  const field = (k: keyof Profile, label: string, type: string, auto: string) => (
-    <label className="grid gap-1.5 text-[13.5px] font-bold text-muted-foreground">
-      {label}
-      <input
-        className="hd-field"
-        type={type}
-        name={k}
-        autoComplete={auto}
-        maxLength={k === "email" ? 60 : 40}
-        required={k === "name"}
-        value={draft[k]}
-        onChange={(e) => setDraft((p) => ({ ...p, [k]: e.target.value }))}
-      />
-    </label>
-  );
+  const closeImport = useCallback(() => {
+    setIncoming(null);
+    importRef.current?.focus();
+  }, []);
 
   return (
     <div>
-      <PageHead eyebrow="Workspace" title="Settings" sub="Your profile, how Smart Store looks, and what it tells you." />
+      <PageHead eyebrow="Smart Store" title="Settings" sub="Ringkasan toko, tampilan, dan file data." />
       <div className="grid items-start gap-3.5 md:grid-cols-2">
-        <motion.article {...land(0)} className="hd-card" aria-labelledby={`${uid}-h-prof`}>
-          <h2 id={`${uid}-h-prof`} className={CARD_TITLE}>
-            Profile
-          </h2>
-          <form className="mt-[18px] grid gap-3.5" onSubmit={save}>
-            <div className="mb-1 flex items-center gap-4">
-              <motion.span key={profile.name} initial={{ opacity: 0.4, scale: 0.92 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.45, ease: EASE }}>
-                <Avatar rep={me} size={56} />
-              </motion.span>
-              <div className="min-w-0">
-                <p className="truncate text-xl font-extrabold tracking-[-0.03em]">{profile.name}</p>
-                <span className={CARD_SUB}>{profile.role || "Sales"}</span>
-              </div>
-            </div>
-            {field("name", "Full name", "text", "name")}
-            {field("role", "Role", "text", "organization-title")}
-            {field("email", "Work email", "email", "email")}
-            <button type="submit" className={`${BTN_PRIMARY} h-12 justify-self-start`}>
-              Save profile
-            </button>
-          </form>
-        </motion.article>
+        <StatsCard uid={uid} store={store} />
 
         <motion.article {...land(1)} className="hd-card" aria-labelledby={`${uid}-h-look`}>
           <h2 id={`${uid}-h-look`} className={CARD_TITLE}>
-            Appearance
+            Tampilan
           </h2>
-          <span className={CARD_SUB}>Dark is the default. System follows your device.</span>
-          <p className="mb-2.5 mt-5 text-[13.5px] font-bold text-muted-foreground">Theme</p>
+          <p className="mb-2.5 mt-5 text-[13.5px] font-bold text-muted-foreground">Mode</p>
           <Seg
             id={`${uid}-theme`}
-            label="Theme"
+            label="Mode tampilan"
             value={themePick}
             onChange={onTheme}
             options={[
-              { v: "light", label: "Light" },
-              { v: "dark", label: "Dark" },
-              { v: "system", label: "System" },
+              { v: "light", label: "Terang" },
+              { v: "dark", label: "Gelap" },
+              { v: "system", label: "Ikuti perangkat" },
             ]}
           />
           <p id={`${uid}-lbl-accent`} className="mb-2.5 mt-5 text-[13.5px] font-bold text-muted-foreground">
-            Accent
+            Warna tema
           </p>
-          <div role="radiogroup" aria-labelledby={`${uid}-lbl-accent`} className="flex flex-wrap gap-2.5" onKeyDown={onSwatchKey}>
+          <div role="radiogroup" aria-labelledby={`${uid}-lbl-accent`} className="grid grid-cols-[repeat(auto-fill,minmax(112px,1fr))] gap-2.5" onKeyDown={onSwatchKey}>
             {options.map((o, i) => {
               const on = o.id === accentId;
               return (
@@ -3716,310 +3306,153 @@ function SettingsView({ uid, themePick, onTheme, theme, accentId, customAccent, 
                   aria-checked={on}
                   tabIndex={on ? 0 : -1}
                   onClick={() => onAccent(o.id)}
-                  className={`inline-flex h-10 items-center gap-[9px] rounded-[11px] pl-[7px] pr-3.5 text-sm font-semibold transition-shadow duration-200 ${on ? "shadow-[inset_0_0_0_2px_var(--foreground)]" : "shadow-[inset_0_0_0_1.5px_var(--border)] hover:shadow-[inset_0_0_0_1.5px_var(--hd-hair-strong)]"}`}
+                  className={`inline-flex h-11 items-center gap-[9px] rounded-[11px] pl-[9px] pr-3 text-sm font-semibold transition-shadow duration-200 ${on ? "shadow-[inset_0_0_0_2px_var(--foreground)]" : "shadow-[inset_0_0_0_1.5px_var(--border)] hover:shadow-[inset_0_0_0_1.5px_var(--hd-hair-strong)]"}`}
                 >
-                  <span aria-hidden="true" className="h-[26px] w-[26px] rounded-[7px] shadow-[inset_0_0_0_2px_rgb(255_255_255/.25)]" style={{ background: o.color }} />
+                  <span aria-hidden="true" className="h-[26px] w-[26px] flex-none rounded-[7px] shadow-[inset_0_0_0_2px_rgb(255_255_255/.25)]" style={{ background: o.color }} />
                   {o.label}
                 </button>
               );
             })}
           </div>
-          <div aria-hidden="true" className="mt-5 flex flex-wrap items-center gap-[22px] rounded-2xl bg-muted px-[18px] py-4">
-            <div key={`${accentId}-${theme}`} className="flex h-16 items-end gap-1.5">
-              {[0.45, 0.8, 0.6, 1, 0.7, 0.5].map((h, i) => (
-                <motion.span
-                  key={i}
-                  className={`block w-3.5 origin-bottom rounded-[5px_5px_2px_2px] ${i === 3 ? "bg-[var(--hd-mark)]" : i > 3 ? "hd-hatch" : "bg-[var(--hd-ink-accent)]"}`}
-                  style={{ height: `${h * 100}%` }}
-                  initial={{ scaleY: 0.2 }}
-                  animate={{ scaleY: 1 }}
-                  transition={{ duration: 0.6, ease: EASE, delay: i * 0.05 }}
-                />
-              ))}
-            </div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="inline-flex h-9 items-center rounded-[9px] bg-[var(--hd-a700)] px-3.5 text-[13.5px] font-bold text-[var(--hd-on)]">New Deal</span>
-              <Pill tone="live">Lead</Pill>
-              <Pill tone="good">Won</Pill>
-              <span className="text-[13px] font-bold text-[var(--hd-ink-accent)]">View all</span>
-            </div>
-          </div>
         </motion.article>
 
-        <motion.article {...land(2)} className="hd-card" aria-labelledby={`${uid}-h-notif`}>
-          <h2 id={`${uid}-h-notif`} className={CARD_TITLE}>
-            Notifications
-          </h2>
-          <ul className="mt-2 grid">
-            {PREFS.map((p, i) => {
-              const on = prefs[p.id];
-              return (
-                <motion.li
-                  key={p.id}
-                  className={`flex items-center justify-between gap-4 py-3.5 ${i > 0 ? "shadow-[0_-1px_0_var(--border)]" : ""}`}
-                  initial={{ opacity: 0, x: 14 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  transition={{ duration: 0.5, ease: EASE, delay: 0.3 + i * 0.05 }}
-                >
-                  <span id={`${uid}-pref-${p.id}`} className="min-w-0">
-                    <b className="block font-bold">{p.label}</b>
-                    <span className={CARD_SUB}>{p.sub}</span>
-                  </span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={on}
-                    aria-label={p.label}
-                    onClick={() => onPref(p.id, !on)}
-                    className={`relative h-[30px] w-[50px] flex-none rounded-full transition-colors duration-[250ms] ${on ? "bg-[var(--hd-a700)]" : "bg-[var(--hd-hair-strong)]"}`}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className="absolute left-[3px] top-[3px] h-6 w-6 rounded-full bg-white shadow-[0_2px_6px_rgb(0_0_0/.25)] transition-transform duration-[350ms] ease-[cubic-bezier(.22,1,.36,1)]"
-                      style={{ transform: on ? "translateX(20px)" : "none" }}
-                    />
-                  </button>
-                </motion.li>
-              );
-            })}
-          </ul>
-        </motion.article>
+        <div className="grid gap-3.5">
+          <motion.article {...land(2)} className="hd-card" aria-labelledby={`${uid}-h-file`}>
+            <h2 id={`${uid}-h-file`} className={CARD_TITLE}>
+              File data toko
+            </h2>
+            {saveFailed ? (
+              <p className="mt-0.5 text-[12.5px] font-semibold text-[var(--hd-rose)]">Data gagal tersimpan otomatis karena penyimpanan browser penuh atau diblokir. Simpan file sebelum menutup halaman.</p>
+            ) : (
+              <p className={CARD_SUB}>Data tersimpan otomatis di browser ini. Simpan file untuk cadangan atau pindah ke perangkat lain.</p>
+            )}
+            <div className="mt-4 flex flex-wrap gap-2.5">
+              <button type="button" onClick={onSave} className={`${BTN_PRIMARY} flex-1`}>
+                <Download className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" />
+                Simpan file
+              </button>
+              <button ref={importRef} type="button" onClick={() => fileRef.current?.click()} className={`${BTN_GHOST} flex-1`}>
+                <Upload className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" />
+                Import file
+              </button>
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                aria-label="Pilih file data toko"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (file) void readFile(file);
+                }}
+              />
+            </div>
+            {fileError && (
+              <p role="alert" className="mt-3 flex items-start gap-2 text-[13.5px] font-semibold text-[var(--hd-rose)]">
+                <TriangleAlert className="mt-0.5 h-4 w-4 flex-none" strokeWidth={2} aria-hidden="true" />
+                {fileError}
+              </p>
+            )}
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+              <p className="min-w-0 flex-1 basis-[180px] text-[13px] text-muted-foreground">Hapus penjualan dan pengeluaran contoh sebelum dipakai di toko.</p>
+              <button
+                ref={clearRef}
+                type="button"
+                onClick={() => {
+                  setWithProducts(false);
+                  setClearing(true);
+                }}
+                className={`${BTN_GHOST} !text-[var(--hd-rose)]`}
+              >
+                <Trash2 className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" />
+                Kosongkan data
+              </button>
+            </div>
+          </motion.article>
 
-        <motion.article {...land(3)} className="hd-card" aria-labelledby={`${uid}-h-goal`}>
-          <h2 id={`${uid}-h-goal`} className={CARD_TITLE}>
-            Target omzet bulanan
-          </h2>
-          <span className={CARD_SUB}>Menggerakkan progres target di Dashboard.</span>
-          <div className="mt-[18px]">
-            <output htmlFor={`${uid}-goal`} className="block text-[42px] font-extrabold tracking-[-0.045em]">
+          <motion.article {...land(3)} className="hd-card" aria-labelledby={`${uid}-h-goal`}>
+            <h2 id={`${uid}-h-goal`} className={CARD_TITLE}>
+              Target omzet bulanan
+            </h2>
+            <output htmlFor={`${uid}-goal`} className="mt-2 block text-[28px] font-extrabold tracking-[-0.04em]">
               {rp(goal * 1_000_000)}
             </output>
             <input
               id={`${uid}-goal`}
               type="range"
-              min={5}
-              max={100}
+              min={GOAL_MIN}
+              max={GOAL_MAX}
               step={1}
               value={goal}
               onChange={(e) => onGoal(Number(e.target.value))}
               aria-label="Target omzet bulanan dalam juta Rupiah"
               aria-valuetext={`${goal} juta Rupiah`}
-              className="mt-2.5 h-7 w-full accent-[var(--hd-a700)]"
+              className="mt-1.5 h-7 w-full accent-[var(--hd-a700)]"
             />
             <div aria-hidden="true" className="flex justify-between text-[12.5px] font-semibold text-[var(--hd-faint)]">
-              <span>Rp 5 jt</span>
-              <span>Rp 100 jt</span>
+              <span>Rp {GOAL_MIN} jt</span>
+              <span>Rp {GOAL_MAX} jt</span>
             </div>
-          </div>
-        </motion.article>
-      </div>
-    </div>
-  );
-}
-
-/* ===================================================== FULL-TEMPLATE PAGES */
-
-/** What each full-template page holds, taken from the template's own markup. */
-const FULL: Record<FullView, { eyebrow: string; title: string; sub: string; points: string[] }> = {
-  contacts: {
-    eyebrow: "Sell · People",
-    title: "Contacts",
-    sub: "Everyone you sell to, and when you last spoke.",
-    points: [
-      "A contacts table with name, company, status, lifetime value and last touch, reflowing into cards on phones",
-      "Filters for All, Customers, Leads and At risk, plus search across name, role, email and company",
-      "A side panel per contact with Call, Email and Deal actions, lifetime value, open pipeline and their deals",
-      "An activity timeline where new notes land on top, and an Add contact dialog",
-    ],
-  },
-  activities: {
-    eyebrow: "Sell · This week",
-    title: "Activities",
-    sub: "Calls, emails and meetings — tick them off as you go.",
-    points: [
-      "The week's calls, emails and meetings grouped by day, with a filter for each type",
-      "Ticking one off strikes it through and fills the This week ring and the per-type meters",
-      "An outreach streak over the last 14 days that lights today once anything is done",
-      "A Log activity dialog with type, contact, day and time",
-    ],
-  },
-};
-
-const TINTS = ["#f3cdb8", "#cfe0f6", "#d6efd6", "#f1dcf2", "#f6e5b9", "#ddf0f6", "#fbe6de"];
-const CO_TINTS: [string, string][] = [
-  ["#6d36ad", "#efe5fb"],
-  ["#1d4fa3", "#e2ebfb"],
-  ["#2b6f35", "#e1f2e3"],
-  ["#a8401f", "#fbe6de"],
-  ["#76560f", "#f6eed7"],
-  ["#0d6580", "#ddf0f6"],
-  ["#9c2f63", "#fae5ee"],
-];
-
-function Block({ children, className = "" }: { children?: ReactNode; className?: string }) {
-  return <div className={`relative min-w-0 rounded-[12px] bg-card shadow-[inset_0_0_0_1px_var(--border)] ${className}`}>{children}</div>;
-}
-
-function Bone({ className = "" }: { className?: string }) {
-  return <span className={`block rounded-full ${/(^|\s)bg-/.test(className) ? "" : "bg-[var(--hd-hair-strong)]"} ${className}`} />;
-}
-
-function SegSketch({ n, wide = false }: { n: number; wide?: boolean }) {
-  return (
-    <span className="flex gap-1 rounded-[10px] bg-card p-1 shadow-[inset_0_0_0_1px_var(--border)]">
-      {Array.from({ length: n }, (_, i) => (
-        <span key={i} className={`h-6 rounded-[7px] ${i === 0 ? "w-12 bg-[var(--hd-a700)]" : `${wide ? "w-14" : "w-11"} bg-muted`} ${i > 2 ? "hidden sm:block" : ""}`} />
-      ))}
-    </span>
-  );
-}
-
-function ContactsSketch() {
-  const pills = ["bg-[var(--hd-good-bg)]", "bg-[var(--hd-soft)]", "bg-[var(--hd-rose-bg)]", "bg-[var(--hd-good-bg)]", "bg-[var(--hd-soft)]", "bg-[var(--hd-good-bg)]", "bg-[var(--hd-amber-bg)]"];
-  return (
-    <div className="flex flex-1 flex-col gap-2.5">
-      <div className="flex items-center justify-between gap-3">
-        <SegSketch n={4} wide />
-        <Bone className="h-2.5 w-16" />
-      </div>
-      <Block className="flex flex-1 flex-col p-3">
-        <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-3 border-b border-border pb-2.5 sm:grid-cols-[minmax(0,2fr)_minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]">
-          {[0, 1, 2, 3, 4].map((i) => (
-            <Bone key={i} className={`h-2 w-1/2 bg-[var(--hd-hatch)] opacity-60 ${i > 0 && i < 4 ? "hidden sm:block" : ""} ${i === 4 ? "justify-self-end sm:justify-self-auto" : ""}`} />
-          ))}
-        </div>
-        <div className="grid flex-1 content-evenly">
-          {TINTS.map((t, i) => (
-            <span key={t} className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] items-center gap-3 border-b border-border py-2 last:border-0 sm:grid-cols-[minmax(0,2fr)_minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]">
-              <span className="flex min-w-0 items-center gap-2.5">
-                <span className="h-8 w-8 flex-none rounded-full" style={{ background: t }} />
-                <span className="grid flex-1 gap-1.5">
-                  <Bone className="h-2.5 w-3/4 bg-[var(--hd-hatch)]" />
-                  <Bone className="h-2 w-1/2" />
-                </span>
-              </span>
-              <span className="hidden items-center gap-2 sm:flex">
-                <span className="h-6 w-6 flex-none rounded-[7px]" style={{ background: CO_TINTS[i]![1], boxShadow: `inset 0 0 0 6px ${CO_TINTS[i]![1]}, inset 0 0 0 20px ${CO_TINTS[i]![0]}` }} />
-                <Bone className="h-2 flex-1" />
-              </span>
-              <span className={`hidden h-5 w-16 rounded-full sm:block ${pills[i]}`} />
-              <Bone className="hidden h-2.5 w-3/5 justify-self-end bg-[var(--hd-hatch)] sm:block" />
-              <Bone className="h-2 w-2/3 justify-self-end sm:justify-self-auto" />
-            </span>
-          ))}
-        </div>
-      </Block>
-    </div>
-  );
-}
-
-function ActivitiesSketch() {
-  const days = [3, 2, 1];
-  const icons = ["bg-[var(--hd-soft)]", "bg-[var(--hd-amber-bg)]", "bg-[var(--hd-good-bg)]"];
-  let k = 0;
-  return (
-    <div className="grid flex-1 gap-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(170px,0.55fr)]">
-      <div className="flex min-w-0 flex-col gap-2.5">
-        <SegSketch n={4} />
-        <div className="flex flex-1 flex-col gap-2.5">
-          {days.map((n, d) => (
-            <Block key={d} className="grid flex-1 content-evenly gap-2 p-3">
-              <span className="flex items-center gap-2">
-                <Bone className="h-2.5 w-16 bg-[var(--hd-hatch)]" />
-                <Bone className="h-2 w-10" />
-              </span>
-              {Array.from({ length: n }, (_, i) => {
-                const j = k++;
-                const done = j === 0 || j === 3;
-                return (
-                  <span key={i} className="flex items-center gap-2.5 rounded-[10px] bg-muted px-2.5 py-1.5">
-                    <span className={`h-5 w-5 flex-none rounded-[6px] ${done ? "bg-[var(--hd-a700)]" : "shadow-[inset_0_0_0_1.5px_var(--hd-hair-strong)]"}`} />
-                    <span className={`h-7 w-7 flex-none rounded-[8px] ${icons[j % 3]}`} />
-                    <span className="grid flex-1 gap-1.5">
-                      <Bone className={`h-2.5 ${["w-3/4", "w-2/3", "w-4/5"][j % 3]} ${done ? "opacity-50" : "bg-[var(--hd-hatch)]"}`} />
-                      <Bone className="h-2 w-1/2" />
-                    </span>
-                    <Bone className="h-2 w-9 flex-none" />
-                  </span>
-                );
-              })}
-            </Block>
-          ))}
+          </motion.article>
         </div>
       </div>
-      <div className="hidden min-w-0 grid-rows-[1.4fr_1fr] gap-2.5 sm:grid">
-        <Block className="grid content-evenly justify-items-center gap-3 p-3">
-          <Bone className="h-2.5 w-1/2 justify-self-start bg-[var(--hd-hatch)]" />
-          <span className="aspect-square w-[min(62%,128px)] rounded-full [mask:radial-gradient(circle,transparent_58%,#000_59%)]" style={{ background: "conic-gradient(var(--hd-a700) 0 58%,var(--muted) 0)" }} />
-          <span className="grid w-full gap-2">
-            {[70, 40, 55].map((w, i) => (
-              <span key={i} className="flex items-center gap-2">
-                <Bone className="h-2 w-12" />
-                <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
-                  <span className="block h-full rounded-full bg-[var(--hd-a600)]" style={{ width: `${w}%` }} />
-                </span>
-              </span>
-            ))}
+
+      <Modal open={clearing} onClose={closeClear} title="Kosongkan data toko?">
+        <p className="text-muted-foreground">Semua transaksi, riwayat penjualan, dan pengeluaran dihapus, termasuk yang kamu catat sendiri. Ini tidak bisa dibatalkan, jadi simpan file dulu kalau masih perlu.</p>
+        <label className="flex cursor-pointer items-start gap-3 rounded-xl bg-muted p-3.5">
+          <input type="checkbox" checked={withProducts} onChange={(e) => setWithProducts(e.target.checked)} className="mt-0.5 h-[18px] w-[18px] flex-none accent-[var(--hd-a700)]" />
+          <span>
+            <b className="block font-bold">Hapus juga {store.products.length} barang di Stok</b>
+            <span className={CARD_SUB}>Kalau tidak dicentang, barang, harga, dan jumlah stoknya tetap ada.</span>
           </span>
-        </Block>
-        <Block className="grid content-evenly gap-3 p-3">
-          <Bone className="h-2.5 w-2/3 bg-[var(--hd-hatch)]" />
-          <Bone className="h-5 w-1/3 bg-[var(--hd-a700)]" />
-          <span className="hd-streak">
-            {[1, 1, 0, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1].map((on, i) => (
-              <span key={i} className={`aspect-square rounded-[4px] ${on ? "bg-[var(--hd-a600)]" : "bg-muted"} ${i === 13 ? "shadow-[0_0_0_2px_var(--card),0_0_0_3.5px_var(--hd-a600)]" : ""}`} />
-            ))}
-          </span>
-        </Block>
-      </div>
-    </div>
-  );
-}
+        </label>
+        <div className="mt-1.5 flex flex-wrap justify-end gap-2.5">
+          <button type="button" onClick={onSave} className={`${BTN_GHOST} sm:mr-auto`}>
+            <Download className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" />
+            Simpan file
+          </button>
+          <button type="button" onClick={closeClear} className={BTN_GHOST}>
+            Batal
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onClear(withProducts);
+              closeClear();
+            }}
+            className={`${BTN} bg-[#b23333] text-white hover:bg-[#962828]`}
+          >
+            Kosongkan
+          </button>
+        </div>
+      </Modal>
 
-const SKETCH: Record<FullView, () => ReactNode> = {
-  contacts: ContactsSketch,
-  activities: ActivitiesSketch,
-};
-
-function LockedView({ id }: { id: FullView }) {
-  const page = FULL[id];
-  const nav = ALL_NAV.find((n) => n.id === id);
-  const Icon = nav?.icon ?? Lock;
-  const name = nav?.label ?? page.title;
-  const Sketch = SKETCH[id];
-  return (
-    <div className="flex min-h-full flex-1 flex-col">
-      <PageHead eyebrow={page.eyebrow} title={page.title} sub={page.sub} />
-      <div className="hd-locked">
-        <motion.section {...land(0)} className="hd-card flex flex-col" aria-label={`${name} in the full template`}>
-          <div className="hd-hero relative rounded-[14px] p-5 sm:p-6">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="grid h-10 w-10 flex-none place-items-center rounded-[11px] bg-white/15">
-                <Icon className="h-5 w-5" strokeWidth={1.9} aria-hidden="true" />
-              </span>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[12.5px] font-bold tracking-[0.01em]">
-                <Lock className="h-3.5 w-3.5" strokeWidth={2.2} aria-hidden="true" />
-                Included in the full Halden template
-              </span>
+      <Modal open={!!incoming} onClose={closeImport} title="Ganti data dengan isi file?">
+        {incoming && (
+          <>
+            <p className="text-muted-foreground">
+              <b className="break-all font-bold text-foreground">{incoming.name}</b>, disimpan {fmtFull.format(incoming.savedAt)} pukul {fmtClock.format(incoming.savedAt)}. Isinya {incoming.data.products.length} barang, {incoming.data.sales.length} transaksi, dan {incoming.data.expenses.length} pengeluaran.
+            </p>
+            <p className="text-muted-foreground">Semua data yang sedang terbuka akan diganti dan tidak bisa dikembalikan, kecuali sudah kamu simpan ke file.</p>
+            <div className="mt-1.5 flex flex-wrap justify-end gap-2.5">
+              <button type="button" onClick={closeImport} className={BTN_GHOST}>
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onImport(incoming.data);
+                  closeImport();
+                }}
+                className={BTN_PRIMARY}
+              >
+                Ganti data
+              </button>
             </div>
-            <h2 className="mt-4 text-[26px] font-extrabold leading-[1.15] tracking-[-0.035em] sm:text-[30px]">What this page holds in the full template</h2>
-            <p className="mt-2 text-[15px] leading-[1.45] text-[#c5e0e1]">{name} is one of the pages in the complete Halden app. Here is what it does:</p>
-          </div>
-          <ul className="mt-5 grid gap-3.5">
-            {page.points.map((pt, i) => (
-              <motion.li key={pt} className="flex gap-3 text-[15.5px] font-medium leading-[1.5]" initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.45, ease: EASE, delay: 0.25 + i * 0.06 }}>
-                <span aria-hidden="true" className="mt-[8px] h-2.5 w-2.5 flex-none rounded-full bg-[var(--hd-a600)]" />
-                {pt}
-              </motion.li>
-            ))}
-          </ul>
-        </motion.section>
-        <motion.div {...land(1)} aria-hidden="true" className="hd-card flex min-h-[440px] flex-col overflow-hidden !p-3 sm:!p-4">
-          <div className="pointer-events-none flex flex-1 select-none flex-col rounded-[12px] bg-muted p-2.5 sm:p-3">
-            <Sketch />
-          </div>
-        </motion.div>
-      </div>
+          </>
+        )}
+      </Modal>
     </div>
   );
 }
@@ -4031,213 +3464,54 @@ interface NavItem {
   label: string;
   short: string;
   icon: LucideIcon;
-  /** A page that lives only in the full template. */
-  full?: boolean;
 }
 
-/** Transaksi (kasir) sits first: it is the page the store opens on. Settings sits behind the gear. */
+/** Transaksi (kasir) paling depan: halaman yang terbuka pertama. Di layar lebar, Settings ada di ikon gerigi. */
 const NAV: NavItem[] = [
   { id: "kasir", label: "Transaksi", short: "Kasir", icon: ShoppingCart },
   { id: "home", label: "Dashboard", short: "Beranda", icon: LayoutDashboard },
   { id: "stok", label: "Stok", short: "Stok", icon: Package },
-  { id: "pipeline", label: "Pipeline", short: "Pipeline", icon: Kanban },
-  { id: "contacts", label: "Contacts", short: "Contacts", icon: Users, full: true },
-  { id: "activities", label: "Activities", short: "Activities", icon: CalendarDays, full: true },
   { id: "reports", label: "Laporan", short: "Laporan", icon: ChartLine },
 ];
-const SETTINGS_NAV: NavItem = { id: "settings", label: "Settings", short: "Settings", icon: SettingsIcon };
-const ALL_NAV: NavItem[] = [...NAV, SETTINGS_NAV];
-const isFull = (v: View): v is FullView => ALL_NAV.some((n) => n.id === v && n.full);
-
-/** Phones: the working pages in the bar, the rest behind More, grouped as the template's eyebrows group them. */
-const PHONE_MAIN = NAV.filter((n) => !n.full && n.id !== "pipeline");
-const PHONE_MORE: { id: string; label: string; items: NavItem[] }[] = [
-  { id: "sell", label: "Sell", items: NAV.filter((n) => n.full || n.id === "pipeline") },
-  { id: "workspace", label: "Workspace", items: [SETTINGS_NAV] },
-];
-
-function LockMark() {
-  return (
-    <>
-      <Lock aria-hidden="true" className="h-3 w-3 flex-none text-[var(--hd-faint)] opacity-70" strokeWidth={2.2} />
-      <span className="sr-only">, full template page</span>
-    </>
-  );
-}
+const PHONE_NAV: NavItem[] = [...NAV, { id: "settings", label: "Settings", short: "Settings", icon: SettingsIcon }];
 
 function TabBar({ view, onGo, uid, stokBadge = 0, stokOut = false }: { view: View; onGo: (v: View) => void; uid: string; stokBadge?: number; stokOut?: boolean }) {
-  const [open, setOpen] = useState(false);
-  const moreRef = useRef<HTMLButtonElement | null>(null);
-  const sheetRef = useRef<HTMLDivElement | null>(null);
-  const sheetId = `${uid}-more`;
-  const moreOn = isFull(view) || view === "settings" || view === "pipeline";
-  const moreLabel = ALL_NAV.find((n) => n.id === view)?.label;
-
-  useEffect(() => {
-    if (!open) return;
-    sheetRef.current?.querySelector<HTMLElement>("[data-sheet-item]")?.focus();
-    const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setOpen(false);
-        moreRef.current?.focus();
-      }
-      if (e.key === "Tab" && sheetRef.current) {
-        const els = [...sheetRef.current.querySelectorAll<HTMLElement>("button")];
-        const first = els[0];
-        const last = els[els.length - 1];
-        if (!first || !last) return;
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    const mq = window.matchMedia("(min-width: 1024px)");
-    const wide = () => {
-      if (mq.matches) setOpen(false);
-    };
-    document.addEventListener("keydown", key);
-    mq.addEventListener("change", wide);
-    return () => {
-      document.removeEventListener("keydown", key);
-      mq.removeEventListener("change", wide);
-    };
-  }, [open]);
-
-  const close = () => {
-    setOpen(false);
-    moreRef.current?.focus();
-  };
-
-  const cell = (on: boolean) =>
-    `relative isolate flex h-[52px] w-full flex-col items-center justify-center gap-0.5 rounded-[13px] text-[11px] font-semibold transition-colors ${on ? "text-foreground" : "text-muted-foreground"}`;
-  const pill = (
-    <motion.span
-      layoutId={`${uid}-dock`}
-      className="absolute inset-0 -z-10 rounded-[13px] bg-card shadow-[0_0_0_1px_var(--hd-hair-strong),0_1px_2px_rgb(0_0_0/.06)]"
-      transition={{ duration: 0.55, ease: EASE_IO }}
-    />
-  );
-
   return (
-    <div className="lg:hidden">
-      <AnimatePresence>
-        {open && (
-          <motion.button
-            key="scrim"
-            type="button"
-            tabIndex={-1}
-            aria-label="Close more pages"
-            onClick={close}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[39] cursor-default bg-[var(--hd-scrim)]"
-          />
-        )}
-      </AnimatePresence>
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            key="sheet"
-            ref={sheetRef}
-            id={sheetId}
-            role="dialog"
-            aria-modal="true"
-            aria-label="More pages"
-            initial={{ opacity: 0, y: 16, scale: 0.97 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 10, scale: 0.98, transition: { duration: 0.16 } }}
-            transition={{ type: "spring", stiffness: 460, damping: 32 }}
-            className="fixed inset-x-2.5 bottom-[calc(84px+env(safe-area-inset-bottom))] z-[41] mx-auto max-w-md origin-bottom-right rounded-[20px] bg-card p-2.5 shadow-[var(--hd-pop)]"
-          >
-            <div className="flex items-center justify-between px-2.5 pb-1 pt-1">
-              <p className="text-[15px] font-extrabold tracking-[-0.02em]">More</p>
-              <button type="button" onClick={close} aria-label="Close" className={ICON_BTN}>
-                <X className="h-[18px] w-[18px]" strokeWidth={1.8} aria-hidden="true" />
+    <nav aria-label="Primary" className="fixed inset-x-2.5 bottom-[calc(10px+env(safe-area-inset-bottom))] z-40 rounded-[18px] bg-[var(--hd-bar)] p-1.5 shadow-[0_0_0_1px_var(--hd-hair-strong),0_12px_30px_-12px_rgb(0_0_0/.3)] backdrop-blur-md backdrop-saturate-150 lg:hidden">
+      <ul className="mx-auto grid max-w-md grid-cols-5">
+        {PHONE_NAV.map((nv) => {
+          const on = view === nv.id;
+          return (
+            <li key={nv.id}>
+              <button
+                type="button"
+                onClick={() => onGo(nv.id)}
+                aria-current={on ? "page" : undefined}
+                className={`relative isolate flex h-[52px] w-full flex-col items-center justify-center gap-0.5 rounded-[13px] text-[11px] font-semibold transition-colors ${on ? "text-foreground" : "text-muted-foreground"}`}
+              >
+                {on && (
+                  <motion.span
+                    layoutId={`${uid}-dock`}
+                    className="absolute inset-0 -z-10 rounded-[13px] bg-card shadow-[0_0_0_1px_var(--hd-hair-strong),0_1px_2px_rgb(0_0_0/.06)]"
+                    transition={{ duration: 0.55, ease: EASE_IO }}
+                  />
+                )}
+                <span className="relative">
+                  <nv.icon className={`h-5 w-5 ${on ? "text-[var(--hd-ink-accent)]" : ""}`} strokeWidth={1.8} aria-hidden="true" />
+                  {nv.id === "stok" && stokBadge > 0 && (
+                    <span className={`absolute -right-2 -top-1.5 grid h-4 min-w-4 place-items-center rounded-full px-1 text-[10px] font-bold leading-none text-white ${stokOut ? "bg-[var(--hd-rose)]" : "bg-[var(--hd-amber)]"}`}>
+                      {stokBadge}
+                      <span className="sr-only"> barang perlu restock</span>
+                    </span>
+                  )}
+                </span>
+                {nv.short}
               </button>
-            </div>
-            {PHONE_MORE.map((g) => (
-              <nav key={g.id} aria-labelledby={`${uid}-more-${g.id}`} className="mt-1">
-                <p id={`${uid}-more-${g.id}`} className="px-3 pb-1.5 pt-2 text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--hd-faint)]">
-                  {g.label}
-                </p>
-                <ul className="grid gap-0.5">
-                  {g.items.map((n) => {
-                    const on = n.id === view;
-                    return (
-                      <li key={n.id}>
-                        <button
-                          type="button"
-                          data-sheet-item
-                          aria-current={on ? "page" : undefined}
-                          onClick={() => {
-                            onGo(n.id);
-                            close();
-                          }}
-                          className={`flex h-12 w-full items-center gap-3 rounded-[12px] px-3 text-left text-[15px] font-semibold transition-colors ${on ? "bg-[var(--hd-soft)] text-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}
-                        >
-                          <n.icon className={`h-5 w-5 flex-none ${on ? "text-[var(--hd-ink-accent)]" : ""}`} strokeWidth={1.8} aria-hidden="true" />
-                          {n.label}
-                          {n.full && (
-                            <span className="ml-auto flex">
-                              <LockMark />
-                            </span>
-                          )}
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </nav>
-            ))}
-          </motion.div>
-        )}
-      </AnimatePresence>
-      <nav aria-label="Primary" className="fixed inset-x-2.5 bottom-[calc(10px+env(safe-area-inset-bottom))] z-40 rounded-[18px] bg-[var(--hd-bar)] p-1.5 shadow-[0_0_0_1px_var(--hd-hair-strong),0_12px_30px_-12px_rgb(0_0_0/.3)] backdrop-blur-md backdrop-saturate-150">
-        <ul className="mx-auto grid max-w-md grid-cols-5">
-          {PHONE_MAIN.map((nv) => {
-            const on = view === nv.id;
-            return (
-              <li key={nv.id}>
-                <button type="button" onClick={() => onGo(nv.id)} aria-current={on ? "page" : undefined} className={cell(on)}>
-                  {on && pill}
-                  <span className="relative">
-                    <nv.icon className={`h-5 w-5 ${on ? "text-[var(--hd-ink-accent)]" : ""}`} strokeWidth={1.8} aria-hidden="true" />
-                    {nv.id === "stok" && stokBadge > 0 && (
-                      <span className={`absolute -right-2 -top-1.5 grid h-4 min-w-4 place-items-center rounded-full px-1 text-[10px] font-bold leading-none text-white ${stokOut ? "bg-[var(--hd-rose)]" : "bg-[var(--hd-amber)]"}`}>
-                        {stokBadge}
-                        <span className="sr-only"> barang perlu restock</span>
-                      </span>
-                    )}
-                  </span>
-                  {nv.short}
-                </button>
-              </li>
-            );
-          })}
-          <li>
-            <button
-              ref={moreRef}
-              type="button"
-              aria-haspopup="dialog"
-              aria-expanded={open}
-              aria-controls={open ? sheetId : undefined}
-              onClick={() => setOpen((o) => !o)}
-              className={cell(moreOn)}
-            >
-              {moreOn && pill}
-              <Ellipsis className={`h-5 w-5 ${moreOn ? "text-[var(--hd-ink-accent)]" : ""}`} strokeWidth={1.8} aria-hidden="true" />
-              More
-              {moreOn && moreLabel ? <span className="sr-only">, showing {moreLabel}</span> : null}
-            </button>
-          </li>
-        </ul>
-      </nav>
-    </div>
+            </li>
+          );
+        })}
+      </ul>
+    </nav>
   );
 }
 
@@ -4257,40 +3531,71 @@ function LiveClock() {
 }
 
 const POS_KEY = "smartstore.pos";
+const LOOK_KEY = "smartstore.look";
+/** Data toko, formatnya sama dengan file simpanan. */
+const DATA_KEY = "smartstore.data";
+/** Salinan data yang gagal dibaca, supaya tidak tertimpa data contoh. */
+const BROKEN_KEY = "smartstore.data.rusak";
+
+function loadData(): { data?: Snapshot; broken?: string } {
+  let text: string | null = null;
+  try {
+    text = localStorage.getItem(DATA_KEY);
+  } catch {
+    /* penyimpanan diblokir: mulai dari data contoh */
+  }
+  if (!text) return {};
+  try {
+    return { data: parseBackup(text).data };
+  } catch {
+    return { broken: text };
+  }
+}
+const sameData = (a: Snapshot, b: Snapshot) => (Object.keys(a) as (keyof Snapshot)[]).every((k) => a[k] === b[k]);
+
+/** Mode dan warna tema yang terakhir dipilih di perangkat ini. */
+function savedLook(): { theme?: ThemePick; accent?: PresetId } {
+  try {
+    const v = JSON.parse(localStorage.getItem(LOOK_KEY) ?? "{}") as { theme?: unknown; accent?: unknown } | null;
+    return {
+      theme: (["light", "dark", "system"] as const).find((t) => t === v?.theme),
+      accent: PRESET_IDS.find((a) => a === v?.accent),
+    };
+  } catch {
+    return {};
+  }
+}
 
 export default function SmartStore({
   accent = "#12707a",
   workspaceName = "Smart Store",
-  userName = "Amara Osei",
   monthlyTarget = 30,
   theme: themeProp = "dark",
   className = "",
 }: SmartStoreProps) {
   const uid = useId();
-  /* Props only set the starting look; Settings (and the top-bar toggle) own it after that.
-     A later change to a prop still wins, but nothing re-syncs on mount. */
-  const [themePick, setThemePick] = useState<ThemePick>(themeProp);
-  const [sysDark, setSysDark] = useState(false);
-  const [accentId, setAccentId] = useState<AccentId>(() => accentIdOf(accent));
-  const [profile, setProfile] = useState<Profile>({ name: userName, role: "Sales lead", email: "amara@halden.app" });
-  const [prefs, setPrefs] = useState<Record<PrefId, boolean>>({ moves: true, digest: true, stalled: false, mentions: true });
-  const [goalK, setGoalK] = useState(monthlyTarget);
-  const mounted = useRef(false);
+  const [boot] = useState(loadData);
+  /* Prop hanya menentukan tampilan awal; pilihan di Settings diingat per perangkat.
+     Prop yang berubah belakangan tetap menang. */
+  const [themePick, setThemePick] = useState<ThemePick>(() => savedLook().theme ?? themeProp);
+  const [sysDark, setSysDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const [accentId, setAccentId] = useState<AccentId>(() => savedLook().accent ?? accentIdOf(accent));
+  const [goalK, setGoalK] = useState(boot.data?.goal ?? monthlyTarget);
+  const lastProps = useRef({ themeProp, accent, monthlyTarget });
   useEffect(() => {
-    if (mounted.current) setThemePick(themeProp);
-  }, [themeProp]);
+    const was = lastProps.current;
+    if (was.themeProp !== themeProp) setThemePick(themeProp);
+    if (was.accent !== accent) setAccentId(accentIdOf(accent));
+    if (was.monthlyTarget !== monthlyTarget) setGoalK(monthlyTarget);
+    lastProps.current = { themeProp, accent, monthlyTarget };
+  }, [themeProp, accent, monthlyTarget]);
   useEffect(() => {
-    if (mounted.current) setAccentId(accentIdOf(accent));
-  }, [accent]);
-  useEffect(() => {
-    if (mounted.current) setProfile((p) => ({ ...p, name: userName }));
-  }, [userName]);
-  useEffect(() => {
-    if (mounted.current) setGoalK(monthlyTarget);
-  }, [monthlyTarget]);
-  useEffect(() => {
-    mounted.current = true;
-  }, []);
+    try {
+      localStorage.setItem(LOOK_KEY, JSON.stringify({ theme: themePick, accent: accentId }));
+    } catch {
+      /* penyimpanan diblokir: tampilan tetap berubah, hanya tidak diingat */
+    }
+  }, [themePick, accentId]);
   useEffect(() => {
     if (themePick !== "system") return;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
@@ -4307,36 +3612,24 @@ export default function SmartStore({
   const accentStyle = accentVars as CSSProperties;
   /* Toko membuka aplikasi langsung di halaman Transaksi. */
   const [view, setView] = useState<View>("kasir");
-  const [deals, setDealsState] = useState<Deal[]>(SEED_DEALS);
-  const [products, setProducts] = useState<Product[]>(SEED_PRODUCTS);
-  const [alerts, setAlerts] = useState<StockAlerts>({ low: true, out: true, onSale: true, defaultMin: 5 });
+  const [products, setProducts] = useState<Product[]>(boot.data?.products ?? SEED_PRODUCTS);
+  const [alerts, setAlerts] = useState<StockAlerts>(boot.data?.alerts ?? { low: true, out: true, onSale: true, defaultMin: 5 });
   const [prodDialog, setProdDialog] = useState<{ open: boolean; product: Product | null }>({ open: false, product: null });
   const [restockFor, setRestockFor] = useState<Product | null>(null);
-  const [sales, setSales] = useState<Sale[]>(seedSales);
-  const [history] = useState<DayStat[]>(seedHistory);
-  const [expenses, setExpenses] = useState<Expense[]>(seedExpenses);
+  const [sales, setSales] = useState<Sale[]>(() => boot.data?.sales ?? seedSales());
+  const [history, setHistory] = useState<DayStat[]>(() => boot.data?.history ?? seedHistory());
+  const [expenses, setExpenses] = useState<Expense[]>(() => boot.data?.expenses ?? seedExpenses());
   const [expDialog, setExpDialog] = useState(false);
-  const [extraCos, setExtraCos] = useState<Record<string, Company>>({});
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
-  const [filter, setFilter] = useState<DealFilter>("all");
-  const [notices, setNotices] = useState<Notice[]>(SEED_NOTICES);
   const [trayOpen, setTrayOpen] = useState(false);
-  const [dialog, setDialog] = useState(false);
   const [toastMsg, setToastMsg] = useState<{ id: number; msg: string } | null>(null);
-  const [overlay, setOverlay] = useState<HTMLDivElement | null>(null);
   const mainRef = useRef<HTMLElement>(null);
   const trayRef = useRef<HTMLDivElement>(null);
   const bellRef = useRef<HTMLButtonElement>(null);
   const newBtnFocus = useRef<HTMLElement | null>(null);
 
-  const meName = profile.name;
-  const reps = useMemo<Rep[]>(() => REP_BASE.map((r) => (r.id === ME ? { ...r, name: meName } : r)), [meName]);
-  const repOf = useCallback((id: RepId) => reps.find((r) => r.id === id) ?? reps[0]!, [reps]);
-  const coOf = useCallback((key: string) => companyOf(key, extraCos), [extraCos]);
   const goal = Math.max(1, goalK);
-  const openCount = deals.filter((d) => d.stage !== "won").length;
-  const unread = notices.filter((x) => !x.read).length;
 
   const toast = useCallback((msg: string) => setToastMsg({ id: Date.now(), msg }), []);
   useEffect(() => {
@@ -4344,6 +3637,56 @@ export default function SmartStore({
     const t = setTimeout(() => setToastMsg(null), toastMsg.msg.length > 70 ? 4200 : 2600);
     return () => clearTimeout(t);
   }, [toastMsg]);
+
+  /* Data toko tersimpan otomatis di browser setiap kali berubah. Data contoh baru ikut tersimpan setelah perubahan pertama. */
+  const snap = useMemo<Snapshot>(() => ({ products, sales, history, expenses, alerts, goal }), [products, sales, history, expenses, alerts, goal]);
+  const stored = useRef(snap);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const applyData = useCallback((d: Snapshot) => {
+    setProducts(d.products);
+    setSales(d.sales);
+    setHistory(d.history);
+    setExpenses(d.expenses);
+    setAlerts(d.alerts);
+    setGoalK(d.goal);
+  }, []);
+  useEffect(() => {
+    if (sameData(stored.current, snap)) return;
+    try {
+      localStorage.setItem(DATA_KEY, packBackup(snap, new Date()));
+      stored.current = snap;
+      setSaveFailed(false);
+    } catch {
+      setSaveFailed(true);
+    }
+  }, [snap]);
+  useEffect(() => {
+    if (saveFailed) toast("Data gagal tersimpan otomatis. Buka Settings lalu Simpan file.");
+  }, [saveFailed, toast]);
+  useEffect(() => {
+    if (!boot.broken) return;
+    try {
+      localStorage.setItem(BROKEN_KEY, boot.broken);
+    } catch {
+      /* tidak ada ruang untuk salinan */
+    }
+    toast("Data tersimpan tidak terbaca, jadi yang tampil data contoh. Import file cadangan lewat Settings.");
+  }, [boot, toast]);
+  /* Tab lain mengubah data: ikuti, supaya dua tab tidak saling menimpa. */
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== DATA_KEY || !e.newValue) return;
+      try {
+        const { data } = parseBackup(e.newValue);
+        stored.current = data;
+        applyData(data);
+      } catch {
+        /* isi dari tab lain tidak terbaca: pertahankan data di tab ini */
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [applyData]);
 
   /* Satu transaksi: catat penjualan dan kurangi stok sekaligus. */
   const checkout = (lines: SaleLine[], method: PayMethod): { sale: Sale; warn: string | null } => {
@@ -4465,47 +3808,6 @@ export default function SmartStore({
     if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => {});
   };
 
-  const goPipeline = useCallback(
-    (f: DealFilter) => {
-      setFilter(f);
-      go("pipeline");
-    },
-    [go],
-  );
-
-  const setDeals = useCallback((fn: (ds: Deal[]) => Deal[]) => setDealsState(fn), []);
-
-  const newDeal = useCallback(() => {
-    newBtnFocus.current = document.activeElement as HTMLElement | null;
-    setDialog(true);
-  }, []);
-  const closeDialog = useCallback(() => {
-    setDialog(false);
-    newBtnFocus.current?.focus();
-  }, []);
-
-  const saveDeal = (x: { title: string; co: string; value: number; stage: StageId; hot: boolean }) => {
-    const known = Object.entries({ ...COMPANIES, ...extraCos }).find(([, c]) => c.name.toLowerCase() === x.co.toLowerCase());
-    let key = known?.[0];
-    if (!key) {
-      key = `co-${x.co.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
-      const [f, b] = NEW_CO_PALETTE[Object.keys(extraCos).length % NEW_CO_PALETTE.length] ?? NEW_CO_PALETTE[0]!;
-      const k2 = key;
-      setExtraCos((m) => ({ ...m, [k2]: { name: x.co, f, b } }));
-    }
-    const d: Deal = { id: `d${Date.now()}`, title: x.title, co: key, value: x.value, stage: x.stage, close: 30, owner: ME, hot: x.hot };
-    setDealsState((ds) => {
-      const i = ds.findIndex((y) => y.stage === d.stage);
-      const next = [...ds];
-      next.splice(i < 0 ? 0 : i, 0, d);
-      return next;
-    });
-    setDialog(false);
-    setFilter("all");
-    go("pipeline");
-    toast(`“${x.title}” added to ${stageOf(x.stage).label}`);
-  };
-
   /* tray: Esc and outside click close it */
   useEffect(() => {
     if (!trayOpen) return;
@@ -4527,11 +3829,24 @@ export default function SmartStore({
     };
   }, [trayOpen]);
 
-  const ctx: Ctx = { deals, reps, repOf, coOf, goal, go, goPipeline, query, toast, newDeal };
-  const searchLabel = view === "pipeline" ? "Search deals" : view === "kasir" ? "Cari produk" : view === "stok" ? "Cari barang" : "Cari produk (buka kasir)";
-  /* Di luar kasir & pipeline, Enter di kolom cari membuka kasir dengan kata kunci itu. */
-  const searchJumps = view !== "kasir" && view !== "pipeline" && view !== "stok";
+  const ctx: Ctx = { go, query, toast };
+  const searchLabel = view === "kasir" ? "Cari produk" : view === "stok" ? "Cari barang" : "Cari produk (buka kasir)";
+  /* Di luar kasir & stok, Enter di kolom cari membuka kasir dengan kata kunci itu. */
+  const searchJumps = view !== "kasir" && view !== "stok";
   const store: StoreData = { products, sales, history, expenses, target: goal * 1_000_000 };
+  const saveFile = () => toast(`Disimpan ke ${downloadBackup(snap)}`);
+  const importFile = (d: Snapshot) => {
+    applyData(d);
+    toast(`Data diganti · ${d.products.length} barang, ${d.sales.length} transaksi`);
+  };
+  /* Target dan pengaturan peringatan stok tetap dipertahankan. */
+  const clearData = (withProducts: boolean) => {
+    setSales([]);
+    setHistory([]);
+    setExpenses([]);
+    if (withProducts) setProducts([]);
+    toast(withProducts ? "Data dikosongkan. Tambah barang pertamamu di Stok." : "Data dikosongkan. Barang di Stok tetap ada.");
+  };
   const openExpense = () => {
     newBtnFocus.current = document.activeElement as HTMLElement | null;
     setExpDialog(true);
@@ -4607,7 +3922,7 @@ export default function SmartStore({
                   <LiveClock />
                 </span>
                 <span className="mr-1.5 hidden rounded-[10px] bg-muted px-3 py-1.5 text-right leading-tight xl:block">
-                  <span className="block text-[15px] font-extrabold">{sales.length}</span>
+                  <span className="block text-[15px] font-extrabold">{sales.filter(isToday).length}</span>
                   <span className="block text-[11px] font-semibold text-muted-foreground">transaksi hari ini</span>
                 </span>
                 <button type="button" className={`${ICON_BTN} hidden sm:grid`} onClick={toggleFs} aria-label={isFs ? "Keluar layar penuh" : "Layar penuh"} title={isFs ? "Keluar layar penuh" : "Layar penuh"}>
@@ -4664,20 +3979,13 @@ export default function SmartStore({
                           />
                         )}
                         <nv.icon className={`h-5 w-5 min-[1400px]:h-[18px] min-[1400px]:w-[18px] ${on ? "text-[var(--hd-ink-accent)]" : ""}`} strokeWidth={1.8} aria-hidden="true" />
-                        {/* halaman terkunci bawaan template cukup ikon, supaya bar muat */}
-                        <span className={nv.full ? "sr-only" : "sr-only min-[1400px]:not-sr-only"}>{nv.label}</span>
-                        {nv.full && <LockMark />}
+                        <span className="sr-only min-[1400px]:not-sr-only">{nv.label}</span>
                         {nv.id === "stok" && stockWarn.length > 0 && (
                           <span
                             className={`min-w-5 rounded-md px-1.5 py-px text-center text-[11px] font-bold text-white ${stockOut ? "bg-[var(--hd-rose)]" : "bg-[var(--hd-amber)]"}`}
                             aria-label={`${stockWarn.length} barang perlu restock`}
                           >
                             {stockWarn.length}
-                          </span>
-                        )}
-                        {nv.id === "pipeline" && (
-                          <span className="min-w-5 rounded-md bg-[var(--hd-a700)] px-1.5 py-px text-center text-[11px] font-bold text-[var(--hd-on)]" aria-label={`${openCount} open deals`}>
-                            {openCount}
                           </span>
                         )}
                       </button>
@@ -4704,33 +4012,28 @@ export default function SmartStore({
                   ref={bellRef}
                   type="button"
                   className={ICON_BTN}
-                  aria-label={`Notifications${unread ? `, ${unread} new` : ""}${stockWarn.length ? `, ${stockWarn.length} peringatan stok` : ""}`}
+                  aria-label={`Notifikasi${stockWarn.length ? `, ${stockWarn.length} peringatan stok` : ""}`}
                   aria-expanded={trayOpen}
                   onClick={() => setTrayOpen((o) => !o)}
                 >
                   <Bell className="h-5 w-5" strokeWidth={1.8} aria-hidden="true" />
-                  {(unread > 0 || stockWarn.length > 0) && <span className="absolute right-[9px] top-2 h-[7px] w-[7px] rounded-full bg-[var(--hd-rose)] shadow-[0_0_0_2px_var(--background)]" aria-hidden="true" />}
+                  {stockWarn.length > 0 && <span className="absolute right-[9px] top-2 h-[7px] w-[7px] rounded-full bg-[var(--hd-rose)] shadow-[0_0_0_2px_var(--background)]" aria-hidden="true" />}
                 </button>
                 <AnimatePresence>
                   {trayOpen && (
                     <motion.div
                       ref={trayRef}
                       role="dialog"
-                      aria-label="Notifications"
+                      aria-label="Notifikasi"
                       className="absolute -right-[52px] top-[calc(100%+12px)] z-[45] w-[min(360px,calc(100vw-24px))] origin-top-right rounded-[20px] bg-card p-4 shadow-[var(--hd-pop)] sm:-right-2"
                       initial={{ opacity: 0, scale: 0.92, y: -8 }}
                       animate={{ opacity: 1, scale: 1, y: 0 }}
                       exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.15 } }}
                       transition={{ type: "spring", stiffness: 480, damping: 32 }}
                     >
-                      <div className="mb-2.5 flex items-center justify-between">
-                        <p className="font-bold">Notifications</p>
-                        <button type="button" className={`${LINK_BTN} disabled:opacity-50`} disabled={!unread} onClick={() => setNotices((ns) => ns.map((x) => ({ ...x, read: true })))}>
-                          Mark all read
-                        </button>
-                      </div>
+                      <p className="mb-2.5 font-bold">Notifikasi</p>
                       {stockWarn.length > 0 && (
-                        <div className="mb-2.5 rounded-[14px] bg-muted p-1.5">
+                        <div className="rounded-[14px] bg-muted p-1.5">
                           <p className="flex items-center gap-1.5 px-1.5 pb-1 pt-0.5 text-xs font-bold uppercase tracking-[0.06em] text-muted-foreground">
                             <TriangleAlert className={`h-3.5 w-3.5 ${stockOut ? "text-[var(--hd-rose)]" : "text-[var(--hd-amber)]"}`} strokeWidth={2.2} aria-hidden="true" />
                             Peringatan stok
@@ -4757,29 +4060,7 @@ export default function SmartStore({
                           )}
                         </div>
                       )}
-                      <ul className="grid gap-1">
-                        {notices.map((nt, i) => {
-                          const r = repOf(nt.who);
-                          return (
-                            <motion.li key={nt.id} initial={{ opacity: 0, x: 8 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.3, delay: 0.05 + i * 0.04 }}>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setNotices((ns) => ns.map((x) => (x.id === nt.id ? { ...x, read: true } : x)));
-                                  go(nt.go);
-                                }}
-                                className={`flex w-full items-start gap-3 rounded-[14px] p-2.5 text-left text-[13.5px] leading-[1.4] text-muted-foreground transition-colors hover:bg-muted ${nt.read ? "" : "bg-[var(--hd-soft)]"}`}
-                              >
-                                <Avatar rep={r} size={36} />
-                                <span>
-                                  <b className="font-bold text-foreground">{r.name.split(" ")[0]}</b> {nt.text} <b className="font-bold text-foreground">{nt.bold}</b>
-                                  <span className="mt-0.5 block text-xs text-[var(--hd-faint)]">{nt.ago} ago</span>
-                                </span>
-                              </button>
-                            </motion.li>
-                          );
-                        })}
-                      </ul>
+                      {stockWarn.length === 0 && <p className="text-sm text-muted-foreground">Belum ada peringatan stok.</p>}
                     </motion.div>
                   )}
                 </AnimatePresence>
@@ -4797,9 +4078,6 @@ export default function SmartStore({
                 <SettingsIcon className={`h-5 w-5 ${view === "settings" ? "text-[var(--hd-ink-accent)]" : ""}`} strokeWidth={1.8} aria-hidden="true" />
                 <span className="sr-only">Settings</span>
               </button>
-              <span className="ml-1.5 hidden sm:block" title={meName}>
-                <Avatar rep={repOf(ME)} size={36} />
-              </span>
             </div>
           </div>
           <AnimatePresence initial={false}>
@@ -4826,7 +4104,6 @@ export default function SmartStore({
             <AnimatePresence mode="wait" initial={false}>
               <motion.div
                 key={view}
-                className={isFull(view) ? "flex flex-col lg:min-h-[calc(100dvh-64px-56px)]" : undefined}
                 initial={{ opacity: 1 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0, y: 10, transition: { duration: 0.16, ease: "easeIn" } }}
@@ -4844,43 +4121,33 @@ export default function SmartStore({
                   />
                 )}
                 {view === "home" && <DashboardView ctx={ctx} store={store} onAddExpense={openExpense} />}
-                {view === "pipeline" && <PipelineView ctx={ctx} setDeals={setDeals} overlay={overlay} filter={filter} setFilter={setFilter} />}
                 {view === "reports" && <ReportsView ctx={ctx} store={store} />}
                 {view === "settings" && (
                   <SettingsView
                     uid={uid}
+                    store={store}
                     themePick={themePick}
                     onTheme={setThemePick}
-                    theme={theme}
                     accentId={accentId}
                     customAccent={accent}
-                    onAccent={(a) => {
-                      if (a === accentId) return;
-                      setAccentId(a);
-                      toast(`Accent set to ${a === "custom" ? "Custom" : ACCENTS[a].label}`);
-                    }}
-                    profile={profile}
-                    onProfile={(p) => {
-                      setProfile(p);
-                      toast("Profile saved");
-                    }}
-                    prefs={prefs}
-                    onPref={(id, on) => setPrefs((x) => ({ ...x, [id]: on }))}
+                    onAccent={setAccentId}
                     goal={goal}
                     onGoal={setGoalK}
+                    saveFailed={saveFailed}
+                    onSave={saveFile}
+                    onImport={importFile}
+                    onClear={clearData}
                   />
                 )}
-                {isFull(view) && <LockedView id={view} />}
               </motion.div>
             </AnimatePresence>
           </div>
         </main>
         )}
 
-        {/* ---- phones and tablets: the working places as a floating tab bar, the rest behind More ---- */}
+        {/* ---- ponsel & tablet: semua halaman di tab bar melayang ---- */}
         {!pos && <TabBar view={view} onGo={go} uid={uid} stokBadge={stockWarn.length} stokOut={stockOut} />}
 
-        <NewDealDialog open={dialog} onClose={closeDialog} onSave={saveDeal} />
         <ExpenseDialog open={expDialog} onClose={closeExpense} onSave={saveExpense} />
         <ProductDialog open={prodDialog.open} product={prodDialog.product} defaultMin={alerts.defaultMin} onClose={closeProdDialog} onSave={saveProduct} onDelete={deleteProduct} />
         <RestockDialog product={restockFor} onClose={closeRestock} onSave={restock} />
@@ -4901,8 +4168,6 @@ export default function SmartStore({
             )}
           </AnimatePresence>
         </div>
-
-        <div ref={setOverlay} />
       </div>
     </MotionConfig>
   );

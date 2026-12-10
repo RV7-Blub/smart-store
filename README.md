@@ -10,7 +10,8 @@ Aplikasi kasir otomatis untuk mengatur keuangan toko. Setiap transaksi di kasir 
 - **Peringatan stok:** bisa dinyalakan atau dimatikan untuk stok menipis (≤ stok minimum) dan stok habis. Peringatan tampil sebagai banner di halaman Stok, badge di menu, daftar di lonceng notifikasi, dan pemberitahuan di kasir begitu transaksi membuat stok menipis atau habis.
 - **Dashboard:** omzet bulan ini vs bulan lalu, progres target bulanan, laba bersih (laba kotor − pengeluaran), penjualan 7 hari, produk terlaris, insight otomatis, catat pengeluaran, dan saran restock.
 - **Laporan:** rentang 7 / 30 / 90 hari dibanding periode sebelumnya, grafik omzet harian, metode bayar, omzet per kategori, produk terlaris, unduh CSV, dan **riwayat transaksi**: setiap transaksi punya kode dari waktu bayar `JJMMTTBBYY` (jam, menit, tanggal, bulan, tahun; contoh `0752101226` = 07.52, 10-12-26, akhiran `-2` kalau ada dua transaksi di menit yang sama), bisa dicari per kode atau barang, dan diklik untuk melihat rinciannya.
-- Tema terang/gelap, pilihan warna aksen, dan tampilan ponsel dengan tab bar bawah.
+- **Settings:** ringkasan per bulan dan per tahun (omzet, laba kotor, pengeluaran, laba bersih, transaksi, grafik), mode terang/gelap, 8 warna tema (diingat per perangkat), simpan dan import file data toko (JSON), kosongkan data (transaksi, riwayat, dan pengeluaran; barang opsional), dan target omzet bulanan.
+- Tampilan ponsel dengan tab bar bawah: Kasir, Beranda, Stok, Laporan, Settings.
 
 ## Teknologi
 
@@ -27,7 +28,7 @@ Build produksi: `npm run build`.
 
 ## Status
 
-Proyek awal. Riwayat penjualan dan pengeluaran masih data contoh, dan data belum tersimpan permanen. Halaman Pipeline, Contacts, dan Activities masih bawaan template.
+Proyek awal. Riwayat penjualan dan pengeluaran masih data contoh, dan ikut tersimpan setelah perubahan pertama. Sebelum dipakai di toko, hapus lewat Settings → Kosongkan data. Data toko tersimpan otomatis di browser (localStorage) per perangkat; pakai Simpan file di Settings untuk cadangan atau pindah perangkat.
 
 ## Kredit
 
