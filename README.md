@@ -9,7 +9,7 @@ Aplikasi kasir otomatis untuk mengatur keuangan toko. Setiap transaksi di kasir 
 - **Stok barang:** tambah, edit, dan hapus barang; atur harga jual dan modal (margin dihitung otomatis); stok minimum per barang; catat stok masuk. Status Aman / Menipis / Habis, saran jumlah pesan, dan filter per status atau kategori.
 - **Peringatan stok:** bisa dinyalakan atau dimatikan untuk stok menipis (≤ stok minimum) dan stok habis. Peringatan tampil sebagai banner di halaman Stok, badge di menu, daftar di lonceng notifikasi, dan pemberitahuan di kasir begitu transaksi membuat stok menipis atau habis.
 - **Dashboard:** omzet bulan ini vs bulan lalu, progres target bulanan, laba bersih (laba kotor − pengeluaran), penjualan 7 hari, produk terlaris, insight otomatis, catat pengeluaran, dan saran restock.
-- **Laporan:** rentang 7 / 30 / 90 hari dibanding periode sebelumnya, grafik omzet harian, metode bayar, omzet per kategori, produk terlaris, dan unduh CSV.
+- **Laporan:** rentang 7 / 30 / 90 hari dibanding periode sebelumnya, grafik omzet harian, metode bayar, omzet per kategori, produk terlaris, unduh CSV, dan **riwayat transaksi**: setiap transaksi punya kode dari waktu bayar `JJMMTTBBYY` (jam, menit, tanggal, bulan, tahun; contoh `0752101226` = 07.52, 10-12-26, akhiran `-2` kalau ada dua transaksi di menit yang sama), bisa dicari per kode atau barang, dan diklik untuk melihat rinciannya.
 - Tema terang/gelap, pilihan warna aksen, dan tampilan ponsel dengan tab bar bawah.
 
 ## Teknologi

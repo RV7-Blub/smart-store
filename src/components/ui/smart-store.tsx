@@ -165,6 +165,8 @@ interface SaleLine {
 interface Sale {
   id: string;
   no: number;
+  /** Kode transaksi dari waktu bayar: JJMMTTBBYY (jam, menit, tanggal, bulan, tahun). */
+  code: string;
   at: Date;
   lines: SaleLine[];
   total: number;
@@ -221,14 +223,29 @@ const SEED_BASKETS: [number, PayMethod, [string, number][]][] = [
   [22, "tunai", [["p14", 1], ["p1", 3]]],
 ];
 
+const two = (n: number) => String(n).padStart(2, "0");
+/** 07.52, 10 Des 2026 → "0752101226". */
+const codeAt = (d: Date) => `${two(d.getHours())}${two(d.getMinutes())}${two(d.getDate())}${two(d.getMonth() + 1)}${two(d.getFullYear() % 100)}`;
+/** Dua transaksi di menit yang sama dibedakan dengan akhiran -2, -3, dst. */
+function makeCode(at: Date, taken: string[]): string {
+  const base = codeAt(at);
+  let code = base;
+  for (let k = 2; taken.includes(code); k++) code = `${base}-${k}`;
+  return code;
+}
+
 const lineOf = (p: Product, qty: number): SaleLine => ({ pid: p.id, name: p.name, qty, price: p.price, cost: p.cost });
 const totalOf = (lines: SaleLine[]) => lines.reduce((a, l) => a + l.qty * l.price, 0);
 
 function seedSales(): Sale[] {
   const now = Date.now();
+  const codes: string[] = [];
   return SEED_BASKETS.map(([ago, method, items], i) => {
     const lines = items.map(([pid, qty]) => lineOf(SEED_PRODUCTS.find((p) => p.id === pid)!, qty));
-    return { id: `s${i + 1}`, no: i + 1, at: new Date(now - ago * 60_000), lines, total: totalOf(lines), method };
+    const at = new Date(now - ago * 60_000);
+    const code = makeCode(at, codes);
+    codes.push(code);
+    return { id: `s${i + 1}`, no: i + 1, code, at, lines, total: totalOf(lines), method };
   });
 }
 
@@ -236,7 +253,6 @@ const IDR = new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR",
 const rp = (v: number) => IDR.format(Math.round(v));
 const fmtClock = new Intl.DateTimeFormat("id-ID", { hour: "2-digit", minute: "2-digit" });
 const fmtToday = new Intl.DateTimeFormat("id-ID", { weekday: "long", day: "numeric", month: "long" });
-const pad3 = (n: number) => String(n).padStart(3, "0");
 const ceilTo = (v: number, step: number) => Math.ceil(v / step) * step;
 
 /* ------------------------------------------------------------------- data */
@@ -408,9 +424,9 @@ const STYLE = `
 .hd-dash{display:grid;gap:14px;grid-template-columns:minmax(0,1fr);grid-template-areas:"hero" "lab" "ins" "wk" "top" "rst" "exp"}
 @media (min-width:768px){.hd-dash{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"hero hero" "lab ins" "wk wk" "top rst" "exp exp"}}
 @media (min-width:1180px){.hd-dash{grid-template-columns:repeat(12,minmax(0,1fr));grid-template-areas:"hero hero hero hero hero hero hero lab lab lab lab lab" "wk wk wk wk wk top top top top ins ins ins" "exp exp exp exp exp exp rst rst rst rst rst rst"}}
-.hd-rgrid{display:grid;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"k1 k2" "k3 k4" "ln ln" "fn fn" "sr sr" "ld ld"}
-@media (min-width:768px){.hd-rgrid{grid-template-columns:repeat(4,minmax(0,1fr));grid-template-areas:"k1 k2 k3 k4" "ln ln ln ln" "fn fn sr sr" "ld ld ld ld"}}
-@media (min-width:1180px){.hd-rgrid{grid-template-columns:repeat(12,minmax(0,1fr));grid-template-areas:"k1 k1 k1 k2 k2 k2 k3 k3 k3 k4 k4 k4" "ln ln ln ln ln ln ln ln fn fn fn fn" "sr sr sr sr sr ld ld ld ld ld ld ld"}}
+.hd-rgrid{display:grid;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"k1 k2" "k3 k4" "ln ln" "fn fn" "sr sr" "ld ld" "hx hx"}
+@media (min-width:768px){.hd-rgrid{grid-template-columns:repeat(4,minmax(0,1fr));grid-template-areas:"k1 k2 k3 k4" "ln ln ln ln" "fn fn sr sr" "ld ld ld ld" "hx hx hx hx"}}
+@media (min-width:1180px){.hd-rgrid{grid-template-columns:repeat(12,minmax(0,1fr));grid-template-areas:"k1 k1 k1 k2 k2 k2 k3 k3 k3 k4 k4 k4" "ln ln ln ln ln ln ln ln fn fn fn fn" "sr sr sr sr sr ld ld ld ld ld ld ld" "hx hx hx hx hx hx hx hx hx hx hx hx"}}
 .hd-pos{display:grid;gap:14px;grid-template-columns:minmax(0,1fr);align-items:start}
 @media (min-width:1024px){.hd-pos{grid-template-columns:minmax(0,1fr) 380px}}
 @media (min-width:1360px){.hd-pos{grid-template-columns:minmax(0,1fr) 420px}}
@@ -749,7 +765,7 @@ function KasirView({
       lines.map((l) => lineOf(l.p, l.qty)),
       method,
     );
-    ctx.toast(`Transaksi #${pad3(sale.no)} berhasil · ${rp(sale.total)}${method === "tunai" && change > 0 ? ` · kembali ${rp(change)}` : ""}${warn ? `. ⚠ ${warn}` : ""}`);
+    ctx.toast(`Transaksi ${sale.code} berhasil · ${rp(sale.total)}${method === "tunai" && change > 0 ? ` · kembali ${rp(change)}` : ""}${warn ? `. ⚠ ${warn}` : ""}`);
     clear();
   };
 
@@ -877,7 +893,7 @@ function KasirView({
                         </span>
                         <span className="min-w-0">
                           <span className="block text-sm font-bold leading-[1.3]">
-                            #{pad3(s.no)} <span className="font-semibold text-[var(--hd-faint)]">· {fmtClock.format(s.at)} · {M.label}</span>
+                            <span className="font-mono tracking-[0.02em]">{s.code}</span> <span className="font-semibold text-[var(--hd-faint)]">· {fmtClock.format(s.at)} · {M.label}</span>
                           </span>
                           <span className="block truncate text-xs text-[var(--hd-faint)]">{s.lines.map((l) => `${l.name} ×${l.qty}`).join(", ")}</span>
                         </span>
@@ -3186,8 +3202,153 @@ function ReportsView({ ctx, store }: { ctx: Ctx; store: StoreData }) {
             ))}
           </ol>
         </motion.article>
+
+        <HistoryCard sales={store.sales} days={n} />
       </div>
     </>
+  );
+}
+
+const fmtStamp = new Intl.DateTimeFormat("id-ID", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+const HISTORY_PAGE = 10;
+
+/** Riwayat belanja: setiap transaksi kasir, dibedakan dengan kode waktunya. */
+function HistoryCard({ sales, days }: { sales: Sale[]; days: number }) {
+  const uid = useId();
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState<string | null>(null);
+  const [limit, setLimit] = useState(HISTORY_PAGE);
+  const from = startOfDay(new Date()).getTime() - (days - 1) * DAY;
+  const needle = q.trim().toLowerCase();
+  const inRange = sales.filter((s) => s.at.getTime() >= from);
+  const shown = inRange
+    .filter((s) => !needle || s.code.includes(needle) || s.lines.some((l) => l.name.toLowerCase().includes(needle)))
+    .sort((a, b) => b.at.getTime() - a.at.getTime());
+  const sum = shown.reduce((a, s) => a + s.total, 0);
+
+  return (
+    <motion.article {...land(8)} className="hd-card" style={{ gridArea: "hx" }} aria-labelledby={`${uid}-hx`}>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 id={`${uid}-hx`} className={CARD_TITLE}>
+            Riwayat transaksi
+          </h2>
+          <p className={CARD_SUB}>
+            Kode transaksi = jam, menit, tanggal, bulan, tahun. Contoh <span className="font-mono font-bold text-foreground">0752101226</span> = 07.52, 10-12-26.
+          </p>
+        </div>
+        <div className="relative w-full sm:w-[260px]">
+          <label htmlFor={`${uid}-hq`} className="sr-only">
+            Cari kode atau barang
+          </label>
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" strokeWidth={1.9} aria-hidden="true" />
+          <input
+            id={`${uid}-hq`}
+            type="search"
+            value={q}
+            onChange={(e) => {
+              setQ(e.target.value);
+              setLimit(HISTORY_PAGE);
+            }}
+            placeholder="Cari kode atau barang"
+            autoComplete="off"
+            className="hd-field hd-search !h-10 !pl-9 text-sm"
+          />
+        </div>
+      </div>
+
+      <p className="mt-3 text-[13px] text-muted-foreground">
+        <b className="font-bold text-foreground">{shown.length}</b> transaksi · total <b className="font-bold text-foreground">{rp(sum)}</b>
+      </p>
+
+      <div className="mt-2.5 hidden grid-cols-[150px_minmax(0,1.1fr)_minmax(0,2fr)_110px_120px_24px] gap-4 border-b border-border pb-2.5 text-xs font-bold uppercase tracking-[0.06em] text-[var(--hd-faint)] lg:grid">
+        <span>Kode</span>
+        <span>Waktu</span>
+        <span>Barang</span>
+        <span>Metode</span>
+        <span className="text-right">Total</span>
+        <span />
+      </div>
+      <ul>
+        {shown.slice(0, limit).map((s, i) => {
+          const M = METHODS.find((m) => m.v === s.method)!;
+          const isOpen = open === s.id;
+          const items = s.lines.reduce((a, l) => a + l.qty, 0);
+          const laba = s.lines.reduce((a, l) => a + (l.price - l.cost) * l.qty, 0);
+          return (
+            <li key={s.id} className={i ? "border-t border-border" : "lg:border-t-0"}>
+              <button
+                type="button"
+                onClick={() => setOpen(isOpen ? null : s.id)}
+                aria-expanded={isOpen}
+                aria-controls={`${uid}-d-${s.id}`}
+                className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 rounded-lg py-3 text-left transition-colors hover:bg-muted/50 lg:grid-cols-[150px_minmax(0,1.1fr)_minmax(0,2fr)_110px_120px_24px]"
+              >
+                <span className="font-mono text-[15px] font-extrabold tracking-[0.03em]">{s.code}</span>
+                <span className="text-right text-[15px] font-extrabold lg:hidden">{rp(s.total)}</span>
+                <span className="text-[13px] text-muted-foreground lg:text-sm lg:text-foreground">
+                  {fmtStamp.format(s.at)} · {fmtClock.format(s.at)}
+                </span>
+                <span className="col-span-2 truncate text-[13px] text-[var(--hd-faint)] lg:col-span-1 lg:text-sm lg:text-muted-foreground">
+                  {items} item · {s.lines.map((l) => `${l.name} ×${l.qty}`).join(", ")}
+                </span>
+                <span className="hidden items-center gap-1.5 text-sm font-semibold lg:inline-flex">
+                  <M.icon className="h-4 w-4 text-muted-foreground" strokeWidth={1.8} aria-hidden="true" />
+                  {M.label}
+                </span>
+                <span className="hidden text-right font-extrabold lg:block">{rp(s.total)}</span>
+                <ChevronDown className={`hidden h-[18px] w-[18px] text-muted-foreground transition-transform lg:block ${isOpen ? "rotate-180" : ""}`} strokeWidth={2} aria-hidden="true" />
+              </button>
+              <AnimatePresence initial={false}>
+                {isOpen && (
+                  <motion.div
+                    id={`${uid}-d-${s.id}`}
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: "auto", opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    transition={{ duration: 0.25, ease: EASE }}
+                    className="overflow-hidden"
+                  >
+                    <div className="mb-3 rounded-xl bg-muted px-3.5 py-3 text-sm">
+                      <ul className="grid gap-1.5">
+                        {s.lines.map((l) => (
+                          <li key={l.pid} className="grid grid-cols-[minmax(0,1fr)_auto] gap-3">
+                            <span className="truncate">
+                              <b className="font-bold">{l.name}</b>{" "}
+                              <span className="text-muted-foreground">
+                                {l.qty} × {rp(l.price)}
+                              </span>
+                            </span>
+                            <span className="font-bold">{rp(l.qty * l.price)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      <p className="mt-2.5 flex flex-wrap justify-between gap-x-4 gap-y-1 border-t border-border pt-2.5 text-[13px] text-muted-foreground">
+                        <span className="inline-flex items-center gap-1.5">
+                          <M.icon className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
+                          {M.label} · laba kotor <b className="text-[var(--hd-good)]">{rp(laba)}</b>
+                        </span>
+                        <span>
+                          Total <b className="text-foreground">{rp(s.total)}</b>
+                        </span>
+                      </p>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </li>
+          );
+        })}
+      </ul>
+      {shown.length === 0 && (
+        <p className="py-6 text-center text-[13.5px] text-[var(--hd-faint)]">{needle ? `Tidak ada transaksi yang cocok dengan “${q}”.` : "Belum ada transaksi pada rentang ini."}</p>
+      )}
+      {shown.length > limit && (
+        <button type="button" onClick={() => setLimit((l) => l + HISTORY_PAGE)} className={`${BTN_GHOST} mt-2 w-full`}>
+          Tampilkan {Math.min(HISTORY_PAGE, shown.length - limit)} lagi
+        </button>
+      )}
+    </motion.article>
   );
 }
 
@@ -4186,7 +4347,19 @@ export default function SmartStore({
 
   /* Satu transaksi: catat penjualan dan kurangi stok sekaligus. */
   const checkout = (lines: SaleLine[], method: PayMethod): { sale: Sale; warn: string | null } => {
-    const sale: Sale = { id: `s${Date.now()}`, no: (sales[sales.length - 1]?.no ?? 0) + 1, at: new Date(), lines, total: totalOf(lines), method };
+    const at = new Date();
+    const sale: Sale = {
+      id: `s${Date.now()}`,
+      no: (sales[sales.length - 1]?.no ?? 0) + 1,
+      code: makeCode(
+        at,
+        sales.map((x) => x.code),
+      ),
+      at,
+      lines,
+      total: totalOf(lines),
+      method,
+    };
     setSales((s) => [...s, sale]);
     setProducts((ps) =>
       ps.map((p) => {
