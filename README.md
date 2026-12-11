@@ -6,6 +6,7 @@ Aplikasi kasir otomatis untuk mengatur keuangan toko. Setiap transaksi di kasir 
 
 - **Transaksi (halaman awal):** pilih produk per kategori, keranjang dengan batas stok, bayar Tunai (kembalian otomatis), QRIS, atau Transfer.
 - **Mode kasir (hybrid):** tombol *Mode kasir* membuka satu layar penuh khusus transaksi: produk dan keranjang saja, tanpa menu manajemen. Tombol *Kelola toko* kembali ke dashboard, laporan, dan pengaturan. Mode ini diingat per perangkat, jadi perangkat kasir langsung terbuka di mode kasir.
+- **Cari cepat (mode kasir):** halaman kedua di mode kasir. Kolom cari besar di kiri, keranjang lebar di kanan. Ketik nama produk lalu Enter untuk menambah (↑/↓ pilih hasil, Esc kosongkan, `/` kembali ke kolom cari). Keranjang tetap sama saat pindah antara Katalog dan Cari cepat, dan halaman terakhir diingat per perangkat.
 - **Stok barang:** tambah, edit, dan hapus barang; atur harga jual dan modal (margin dihitung otomatis); stok minimum per barang; catat stok masuk. Status Aman / Menipis / Habis, saran jumlah pesan, dan filter per status atau kategori.
 - **Peringatan stok:** bisa dinyalakan atau dimatikan untuk stok menipis (≤ stok minimum) dan stok habis. Peringatan tampil sebagai banner di halaman Stok, badge di menu, daftar di lonceng notifikasi, dan pemberitahuan di kasir begitu transaksi membuat stok menipis atau habis.
 - **Dashboard:** omzet bulan ini vs bulan lalu, progres target bulanan, laba bersih (laba kotor − pengeluaran), penjualan 7 hari, produk terlaris, insight otomatis, catat pengeluaran, dan saran restock.

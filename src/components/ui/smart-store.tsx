@@ -29,6 +29,7 @@ import {
   ChevronUp,
   Landmark,
   LayoutDashboard,
+  LayoutGrid,
   Maximize2,
   Minimize2,
   Minus,
@@ -39,6 +40,7 @@ import {
   Plus,
   QrCode,
   Receipt,
+  ScanSearch,
   Search,
   Settings as SettingsIcon,
   ShoppingCart,
@@ -54,6 +56,8 @@ import {
 /* ------------------------------------------------------------------ types */
 
 type View = "kasir" | "stok" | "home" | "reports" | "settings";
+/** Halaman di mode kasir: katalog (grid produk) atau cari cepat (cari produk + keranjang lebar). */
+type PosPage = "katalog" | "cepat";
 type ThemePick = Theme | "system";
 type PresetId = "petrol" | "green" | "indigo" | "violet" | "berry" | "red" | "ochre" | "slate";
 type AccentId = PresetId | "custom";
@@ -285,6 +289,8 @@ const STYLE = `
 .hd-pos{display:grid;gap:14px;grid-template-columns:minmax(0,1fr);align-items:start}
 @media (min-width:1024px){.hd-pos{grid-template-columns:minmax(0,1fr) 380px}}
 @media (min-width:1360px){.hd-pos{grid-template-columns:minmax(0,1fr) 420px}}
+@media (min-width:1024px){.hd-pos.hd-pos-cari{grid-template-columns:380px minmax(0,1fr)}}
+@media (min-width:1360px){.hd-pos.hd-pos-cari{grid-template-columns:440px minmax(0,1fr)}}
 .hd-hero{color:#eef7f7;background:var(--hd-deep);box-shadow:none;overflow:hidden;isolation:isolate}
 .hd-hero::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
   background:linear-gradient(90deg,rgb(255 255 255 / .05) 1px,transparent 1px) 0 0/28px 28px,linear-gradient(rgb(255 255 255 / .05) 1px,transparent 1px) 0 0/28px 28px,radial-gradient(80% 120% at 100% 0%,color-mix(in srgb,var(--hd-a600) 70%,transparent),transparent 70%);
@@ -534,6 +540,7 @@ function KasirView({
   sales,
   onCheckout,
   pos = false,
+  page = "katalog",
   onPos,
 }: {
   ctx: Ctx;
@@ -542,6 +549,8 @@ function KasirView({
   onCheckout: (lines: SaleLine[], method: PayMethod) => { sale: Sale; warn: string | null };
   /** Mode kasir: satu layar penuh hanya untuk transaksi (tanpa ringkasan & kartu manajemen). */
   pos?: boolean;
+  /** Halaman mode kasir. Keranjang tetap sama saat pindah halaman. */
+  page?: PosPage;
   onPos?: () => void;
 }) {
   const uid = useId();
@@ -550,6 +559,39 @@ function KasirView({
   const [method, setMethod] = useState<PayMethod>("tunai");
   const [cash, setCash] = useState("");
   const cartRef = useRef<HTMLElement>(null);
+
+  /* ---- halaman cari cepat: ketik nama, Enter menambah ke keranjang ---- */
+  const cari = pos && page === "cepat";
+  const [find, setFind] = useState("");
+  const [hi, setHi] = useState(0);
+  const findRef = useRef<HTMLInputElement>(null);
+  const hitsRef = useRef<HTMLUListElement>(null);
+  const fq = find.trim().toLowerCase();
+  const hits = !fq
+    ? products
+    : products
+        .filter((p) => p.name.toLowerCase().includes(fq))
+        .sort((a, b) => Number(!a.name.toLowerCase().startsWith(fq)) - Number(!b.name.toLowerCase().startsWith(fq)));
+  const hiAt = Math.min(hi, Math.max(hits.length - 1, 0));
+  useEffect(() => {
+    /* fokus ke kolom cari saat halaman dibuka (tidak di layar sentuh, supaya keyboard tidak langsung muncul) */
+    if (cari && window.matchMedia("(pointer: fine)").matches) findRef.current?.focus();
+  }, [cari]);
+  useEffect(() => {
+    if (!cari) return;
+    /* tombol "/" dari mana saja kembali ke kolom cari */
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (e.key !== "/" || t.closest("input, textarea, select, [contenteditable]")) return;
+      e.preventDefault();
+      findRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [cari]);
+  useEffect(() => {
+    hitsRef.current?.querySelector<HTMLElement>(`[data-hit="${hiAt}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [hiAt]);
 
   const q = ctx.query.trim().toLowerCase();
   const shown = products.filter((p) => (cat === "all" || p.cat === cat) && (!q || p.name.toLowerCase().includes(q)));
@@ -590,6 +632,32 @@ function KasirView({
     setCart({});
     setCash("");
   };
+  /** Tambah hasil cari ke keranjang, lalu kosongkan kolom cari untuk barang berikutnya. */
+  const pickHit = (p: Product | undefined) => {
+    if (!p) return;
+    add(p);
+    setFind("");
+    setHi(0);
+    movedRef.current = false;
+    findRef.current?.focus();
+  };
+  /* Enter di kolom kosong hanya menambah kalau kasir sudah memilih dengan panah, supaya tidak salah tambah. */
+  const movedRef = useRef(false);
+  const onFindKey = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      movedRef.current = true;
+      const d = e.key === "ArrowDown" ? 1 : -1;
+      setHi((hiAt + d + hits.length) % Math.max(hits.length, 1));
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (fq || movedRef.current) pickHit(hits[hiAt]);
+    } else if (e.key === "Escape" && find) {
+      e.preventDefault();
+      setFind("");
+      setHi(0);
+    }
+  };
   const pay = () => {
     if (!canPay) return;
     const { sale, warn } = onCheckout(
@@ -598,6 +666,8 @@ function KasirView({
     );
     ctx.toast(`Transaksi ${sale.code} berhasil · ${rp(sale.total)}${method === "tunai" && change > 0 ? ` · kembali ${rp(change)}` : ""}${warn ? `. ⚠ ${warn}` : ""}`);
     clear();
+    /* cari cepat: langsung siap untuk pembeli berikutnya */
+    if (cari && window.matchMedia("(pointer: fine)").matches) findRef.current?.focus();
   };
 
   const kpis = [
@@ -637,8 +707,103 @@ function KasirView({
       </ul>
       )}
 
-      <div className={`hd-pos ${pos ? "lg:h-full lg:items-stretch" : ""}`}>
+      <div className={`hd-pos ${cari ? "hd-pos-cari" : ""} ${pos ? "lg:h-full lg:items-stretch" : ""}`}>
+        {/* ---- cari cepat: kolom cari + daftar hasil ---- */}
+        {cari && (
+          <motion.section
+            {...land(0)}
+            className="hd-card flex min-w-0 flex-col !p-3.5 lg:h-full lg:min-h-0"
+            aria-labelledby={`${uid}-find`}
+          >
+            <h2 id={`${uid}-find`} className="sr-only">
+              Cari produk
+            </h2>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-5 w-5 -translate-y-1/2 text-muted-foreground" strokeWidth={1.9} aria-hidden="true" />
+              <input
+                ref={findRef}
+                type="search"
+                value={find}
+                onChange={(e) => {
+                  setFind(e.target.value);
+                  setHi(0);
+                  movedRef.current = false;
+                }}
+                onKeyDown={onFindKey}
+                placeholder="Ketik nama produk…"
+                autoComplete="off"
+                role="combobox"
+                aria-expanded="true"
+                aria-controls={`${uid}-hits`}
+                aria-activedescendant={hits.length ? `${uid}-hit-${hiAt}` : undefined}
+                aria-label="Cari produk"
+                className="hd-field !h-[52px] !pl-11 text-[17px] font-bold"
+              />
+            </div>
+            <p className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-0.5 text-[12.5px] text-[var(--hd-faint)]">
+              <span>
+                <b className="font-bold text-muted-foreground">{hits.length}</b> {fq ? "cocok" : "produk"}
+              </span>
+              <span className="hidden lg:inline">
+                <kbd className="font-sans font-bold">↑↓</kbd> pilih · <kbd className="font-sans font-bold">Enter</kbd> tambah · <kbd className="font-sans font-bold">/</kbd> cari
+              </span>
+            </p>
+
+            <ul
+              ref={hitsRef}
+              id={`${uid}-hits`}
+              role="listbox"
+              aria-label="Hasil cari"
+              className="hd-scroll -mx-1.5 mt-2 grid max-h-[46vh] content-start gap-0.5 overflow-y-auto px-1.5 lg:max-h-none lg:min-h-0 lg:flex-1"
+            >
+              {hits.map((p, i) => {
+                const inCart = cart[p.id] ?? 0;
+                const left = p.stock - inCart;
+                const out = p.stock === 0;
+                const on = i === hiAt && (!!fq || movedRef.current);
+                return (
+                  <li
+                    key={p.id}
+                    id={`${uid}-hit-${i}`}
+                    data-hit={i}
+                    role="option"
+                    aria-selected={on}
+                    aria-disabled={out}
+                    onPointerDown={(e) => e.preventDefault()}
+                    onClick={() => !out && pickHit(p)}
+                    className={`grid cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 rounded-xl px-2.5 py-2 transition-colors ${
+                      on ? "bg-[var(--hd-soft)] shadow-[inset_0_0_0_1.5px_var(--hd-ink-accent)]" : "hover:bg-muted"
+                    } ${out ? "cursor-not-allowed opacity-55" : ""}`}
+                  >
+                    <CoMark co={productMark(p)} size={32} />
+                    <span className="min-w-0">
+                      <span className="block truncate text-[14.5px] font-bold leading-[1.3]">{p.name}</span>
+                      <span className="block text-xs text-[var(--hd-faint)]">
+                        {rp(p.price)} / {p.unit} ·{" "}
+                        {out ? <span className="font-semibold text-[var(--hd-rose)]">habis</span> : left <= p.min ? <span className="font-semibold text-[var(--hd-amber)]">sisa {left}</span> : `stok ${left}`}
+                      </span>
+                    </span>
+                    {inCart > 0 ? (
+                      <span className="grid h-6 min-w-6 place-items-center rounded-full bg-[var(--hd-a700)] px-1.5 text-xs font-extrabold text-[var(--hd-on)]" aria-label={`${inCart} di keranjang`}>
+                        {inCart}
+                      </span>
+                    ) : (
+                      <Plus className="h-[18px] w-[18px] text-muted-foreground" strokeWidth={2} aria-hidden="true" />
+                    )}
+                  </li>
+                );
+              })}
+              {hits.length === 0 && (
+                <li className="px-2 py-6 text-center text-[13.5px] text-[var(--hd-faint)]">
+                  {products.length === 0 ? "Belum ada barang. Tambahkan lewat menu Stok." : `Tidak ada produk yang cocok dengan “${find.trim()}”.`}
+                </li>
+              )}
+            </ul>
+          </motion.section>
+        )}
+
         {/* ---- produk ---- */}
+        {!cari && (
         <div className={`grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-3.5 ${pos ? "hd-scroll lg:-mr-2 lg:min-h-0 lg:overflow-y-auto lg:pb-2 lg:pr-2" : ""}`}>
           <motion.div className="flex min-w-0 flex-wrap items-center justify-between gap-3" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, ease: EASE, delay: 0.1 }}>
             <Seg id={`${uid}-cat`} label="Kategori produk" value={cat} onChange={setCat} options={CATS} />
@@ -764,6 +929,7 @@ function KasirView({
           </div>
           )}
         </div>
+        )}
 
         {/* ---- keranjang & pembayaran ---- */}
         <motion.aside
@@ -790,7 +956,7 @@ function KasirView({
               <div className="grid justify-items-center gap-1.5 rounded-[14px] px-4 py-9 text-center shadow-[inset_0_0_0_1.5px_var(--border)]">
                 <Receipt className="h-7 w-7 text-[var(--hd-faint)]" strokeWidth={1.6} aria-hidden="true" />
                 <p className="font-bold">Keranjang masih kosong</p>
-                <p className="text-[13px] text-[var(--hd-faint)]">Ketuk produk di sebelah untuk mulai transaksi.</p>
+                <p className="text-[13px] text-[var(--hd-faint)]">{cari ? "Cari produk, lalu tekan Enter atau ketuk hasilnya." : "Ketuk produk di sebelah untuk mulai transaksi."}</p>
               </div>
             ) : (
               <ul className="grid">
@@ -803,14 +969,14 @@ function KasirView({
                       animate={{ opacity: 1, x: 0 }}
                       exit={{ opacity: 0, x: -12, transition: { duration: 0.15 } }}
                       transition={{ duration: 0.3, ease: EASE }}
-                      className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 py-2.5 ${i ? "border-t border-border" : ""}`}
+                      className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 ${cari ? "py-3 sm:grid-cols-[minmax(0,1fr)_auto_minmax(110px,auto)] sm:gap-x-5" : "py-2.5"} ${i ? "border-t border-border" : ""}`}
                     >
                       <span className="min-w-0">
-                        <span className="block truncate text-sm font-bold">{p.name}</span>
-                        <span className="block text-xs text-[var(--hd-faint)]">{rp(p.price)} / {p.unit}</span>
+                        <span className={`block truncate font-bold ${cari ? "text-[15.5px]" : "text-sm"}`}>{p.name}</span>
+                        <span className={`block text-[var(--hd-faint)] ${cari ? "text-[13px]" : "text-xs"}`}>{rp(p.price)} / {p.unit}</span>
                       </span>
-                      <span className="text-right text-sm font-extrabold">{rp(p.price * qty)}</span>
-                      <span className="col-span-2 flex items-center gap-1.5">
+                      <span className={`text-right font-extrabold ${cari ? "text-base sm:order-last" : "text-sm"}`}>{rp(p.price * qty)}</span>
+                      <span className={`col-span-2 flex items-center gap-1.5 ${cari ? "sm:col-span-1" : ""}`}>
                         <button
                           type="button"
                           onClick={() => setQty(p, qty - 1)}
@@ -847,10 +1013,10 @@ function KasirView({
             )}
           </div>
 
-          <div className="mt-3 grid gap-3.5 border-t border-border pt-3.5">
+          <div className={`mt-3 grid gap-3.5 border-t border-border pt-3.5 ${cari ? "xl:grid-cols-2 xl:items-end xl:gap-x-6" : ""}`}>
             <p className="flex items-baseline justify-between gap-3">
               <span className="font-semibold text-muted-foreground">Total</span>
-              <span className="text-[clamp(26px,2.4vw,32px)] font-extrabold leading-none tracking-[-0.04em]">
+              <span className={`font-extrabold leading-none tracking-[-0.04em] ${cari ? "text-[clamp(30px,3vw,40px)]" : "text-[clamp(26px,2.4vw,32px)]"}`}>
                 <Num value={total} fmt={rp} duration={0.5} />
               </span>
             </p>
@@ -3531,6 +3697,7 @@ function LiveClock() {
 }
 
 const POS_KEY = "smartstore.pos";
+const POS_PAGE_KEY = "smartstore.pos.page";
 const LOOK_KEY = "smartstore.look";
 /** Data toko, formatnya sama dengan file simpanan. */
 const DATA_KEY = "smartstore.data";
@@ -3767,6 +3934,21 @@ export default function SmartStore({
       return false;
     }
   });
+  /* halaman mode kasir (katalog / cari cepat), juga diingat per perangkat */
+  const [posPage, setPosPage] = useState<PosPage>(() => {
+    try {
+      return localStorage.getItem(POS_PAGE_KEY) === "cepat" ? "cepat" : "katalog";
+    } catch {
+      return "katalog";
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(POS_PAGE_KEY, posPage);
+    } catch {
+      /* penyimpanan diblokir */
+    }
+  }, [posPage]);
   const [isFs, setIsFs] = useState(false);
   useEffect(() => {
     try {
@@ -3914,9 +4096,38 @@ export default function SmartStore({
                   <Store className="h-[18px] w-[18px]" strokeWidth={2} />
                 </span>
                 <span className="hidden text-[19px] font-extrabold tracking-[-0.04em] md:inline">{workspaceName}</span>
-                <span className="hidden rounded-md bg-[var(--hd-soft)] px-2 py-1 text-[11.5px] font-bold uppercase tracking-[0.06em] text-[var(--hd-ink-accent)] sm:inline">Mode kasir</span>
+                <span className="hidden rounded-md bg-[var(--hd-soft)] px-2 py-1 text-[11.5px] font-bold uppercase tracking-[0.06em] text-[var(--hd-ink-accent)] xl:inline">Mode kasir</span>
               </span>
-              <div className="min-w-0 flex-1 sm:max-w-md lg:ml-4">{searchField}</div>
+              {/* pindah halaman mode kasir; keranjang tetap sama */}
+              <div role="group" aria-label="Halaman kasir" className="relative isolate inline-flex shrink-0 gap-0.5 rounded-[11px] bg-muted p-[3px] shadow-[inset_0_0_0_1px_var(--border)] lg:ml-2">
+                {([
+                  { v: "katalog", label: "Katalog", icon: LayoutGrid },
+                  { v: "cepat", label: "Cari cepat", icon: ScanSearch },
+                ] as const).map((o) => {
+                  const on = posPage === o.v;
+                  return (
+                    <button
+                      key={o.v}
+                      type="button"
+                      aria-pressed={on}
+                      onClick={() => setPosPage(o.v)}
+                      title={o.label}
+                      className={`relative flex h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[13.5px] font-bold transition-colors sm:px-3 ${on ? "text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+                    >
+                      {on && (
+                        <motion.span
+                          layoutId={`${uid}-pospage`}
+                          className="absolute inset-0 -z-10 rounded-lg bg-card shadow-[0_0_0_1px_var(--hd-hair-strong),0_1px_3px_rgb(0_0_0/.08)]"
+                          transition={{ duration: 0.45, ease: EASE_IO }}
+                        />
+                      )}
+                      <o.icon className={`h-[18px] w-[18px] ${on ? "text-[var(--hd-ink-accent)]" : ""}`} strokeWidth={1.9} aria-hidden="true" />
+                      <span className="sr-only sm:not-sr-only">{o.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {posPage === "katalog" ? <div className="min-w-0 flex-1 sm:max-w-md lg:ml-2">{searchField}</div> : <div className="flex-1" />}
               <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
                 <span className="mr-2 hidden lg:block">
                   <LiveClock />
@@ -4093,7 +4304,7 @@ export default function SmartStore({
         {/* ---- mode kasir: produk + keranjang mengisi seluruh layar ---- */}
         {pos && (
           <main className="min-w-0 flex-1 px-3 pb-4 pt-3 lg:min-h-0 lg:overflow-hidden lg:px-5 lg:pb-5 lg:pt-4">
-            <KasirView ctx={ctx} products={products} sales={sales} onCheckout={checkout} pos />
+            <KasirView ctx={ctx} products={products} sales={sales} onCheckout={checkout} pos page={posPage} />
           </main>
         )}
 
