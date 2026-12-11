@@ -90,6 +90,8 @@ type PayMethod = "tunai" | "qris" | "transfer";
 
 interface Product {
   id: string;
+  /** Kode barang / barcode. Unik per barang, jadi pencarian dan scan tidak pernah tertukar. */
+  code: string;
   name: string;
   unit: string;
   cat: Cat;
@@ -104,6 +106,44 @@ interface Product {
 
 type StockLevel = "aman" | "menipis" | "habis";
 const levelOf = (p: Product): StockLevel => (p.stock <= 0 ? "habis" : p.stock <= p.min ? "menipis" : "aman");
+
+/** Kode barang dirapikan: tanpa spasi, huruf besar (barcode pabrik, SKU toko, dll). */
+const normCode = (s: string) => s.replace(/\s+/g, "").toUpperCase();
+/** Digit cek EAN-13. */
+function eanCheck(d12: string): string {
+  let sum = 0;
+  for (let i = 0; i < 12; i++) sum += Number(d12[i]) * (i % 2 ? 3 : 1);
+  return String((10 - (sum % 10)) % 10);
+}
+/** Kode buatan toko: EAN-13 berawalan 200, awalan khusus pemakaian di dalam toko, jadi tidak bentrok dengan barcode pabrik. */
+const storeCode = (n: number) => {
+  const d = `200${String(n).padStart(9, "0")}`;
+  return d + eanCheck(d);
+};
+/** Kode toko berikutnya yang belum dipakai barang mana pun. */
+function newCode(products: { code: string }[]): string {
+  const taken = new Set(products.map((p) => p.code));
+  for (let n = products.length + 1; ; n++) {
+    const c = storeCode(n);
+    if (!taken.has(c)) return c;
+  }
+}
+/**
+ * Seberapa cocok barang dengan kata kunci (huruf kecil): 0 kode persis, 1 awal kode, 2 awal nama,
+ * 3 nama memuat, 4 kode memuat; -1 tidak cocok. Makin kecil makin di atas.
+ */
+function matchRank(p: Product, q: string): number {
+  if (!q) return 3;
+  const cq = q.replace(/\s+/g, "");
+  const code = p.code.toLowerCase();
+  const name = p.name.toLowerCase();
+  if (cq && code === cq) return 0;
+  if (cq.length >= 2 && code.startsWith(cq)) return 1;
+  if (name.startsWith(q)) return 2;
+  if (name.includes(q)) return 3;
+  if (cq.length >= 3 && code.includes(cq)) return 4;
+  return -1;
+}
 
 interface StockAlerts {
   /** Peringatan saat stok ≤ stok minimum. */
@@ -155,22 +195,22 @@ const METHODS: { v: PayMethod; label: string; icon: LucideIcon }[] = [
 ];
 
 const SEED_PRODUCTS: Product[] = [
-  { id: "p1", name: "Indomie Goreng", unit: "bungkus", cat: "makanan", price: 3500, cost: 2800, stock: 48, min: 20 },
-  { id: "p2", name: "Beras Premium 5 kg", unit: "karung", cat: "sembako", price: 72000, cost: 65000, stock: 14, min: 5 },
-  { id: "p3", name: "Minyak Goreng 1 L", unit: "botol", cat: "sembako", price: 18000, cost: 15500, stock: 22, min: 8 },
-  { id: "p4", name: "Gula Pasir 1 kg", unit: "pak", cat: "sembako", price: 17500, cost: 15000, stock: 19, min: 8 },
-  { id: "p5", name: "Telur Ayam 1 kg", unit: "kg", cat: "sembako", price: 29000, cost: 26000, stock: 9, min: 10 },
-  { id: "p6", name: "Kopi Sachet", unit: "sachet", cat: "minuman", price: 1500, cost: 1100, stock: 120, min: 30 },
-  { id: "p7", name: "Teh Botol 450 ml", unit: "botol", cat: "minuman", price: 5000, cost: 3800, stock: 36, min: 12 },
-  { id: "p8", name: "Air Mineral 600 ml", unit: "botol", cat: "minuman", price: 4000, cost: 2700, stock: 60, min: 24 },
-  { id: "p9", name: "Susu UHT 250 ml", unit: "kotak", cat: "minuman", price: 7000, cost: 5600, stock: 4, min: 6 },
-  { id: "p10", name: "Roti Tawar", unit: "bungkus", cat: "makanan", price: 16000, cost: 13000, stock: 6, min: 5 },
-  { id: "p11", name: "Sabun Mandi", unit: "batang", cat: "rumah", price: 4500, cost: 3500, stock: 30, min: 10 },
-  { id: "p12", name: "Sampo Sachet", unit: "sachet", cat: "rumah", price: 1000, cost: 700, stock: 0, min: 20 },
-  { id: "p13", name: "Pasta Gigi 190 g", unit: "tube", cat: "rumah", price: 12000, cost: 9500, stock: 11, min: 5 },
-  { id: "p14", name: "Deterjen 800 g", unit: "pak", cat: "rumah", price: 21000, cost: 17500, stock: 3, min: 5 },
-  { id: "p15", name: "Keripik Singkong", unit: "bungkus", cat: "makanan", price: 8000, cost: 6000, stock: 25, min: 8 },
-  { id: "p16", name: "Biskuit Kelapa", unit: "bungkus", cat: "makanan", price: 9500, cost: 7400, stock: 17, min: 6 },
+  { id: "p1", code: storeCode(1), name: "Indomie Goreng", unit: "bungkus", cat: "makanan", price: 3500, cost: 2800, stock: 48, min: 20 },
+  { id: "p2", code: storeCode(2), name: "Beras Premium 5 kg", unit: "karung", cat: "sembako", price: 72000, cost: 65000, stock: 14, min: 5 },
+  { id: "p3", code: storeCode(3), name: "Minyak Goreng 1 L", unit: "botol", cat: "sembako", price: 18000, cost: 15500, stock: 22, min: 8 },
+  { id: "p4", code: storeCode(4), name: "Gula Pasir 1 kg", unit: "pak", cat: "sembako", price: 17500, cost: 15000, stock: 19, min: 8 },
+  { id: "p5", code: storeCode(5), name: "Telur Ayam 1 kg", unit: "kg", cat: "sembako", price: 29000, cost: 26000, stock: 9, min: 10 },
+  { id: "p6", code: storeCode(6), name: "Kopi Sachet", unit: "sachet", cat: "minuman", price: 1500, cost: 1100, stock: 120, min: 30 },
+  { id: "p7", code: storeCode(7), name: "Teh Botol 450 ml", unit: "botol", cat: "minuman", price: 5000, cost: 3800, stock: 36, min: 12 },
+  { id: "p8", code: storeCode(8), name: "Air Mineral 600 ml", unit: "botol", cat: "minuman", price: 4000, cost: 2700, stock: 60, min: 24 },
+  { id: "p9", code: storeCode(9), name: "Susu UHT 250 ml", unit: "kotak", cat: "minuman", price: 7000, cost: 5600, stock: 4, min: 6 },
+  { id: "p10", code: storeCode(10), name: "Roti Tawar", unit: "bungkus", cat: "makanan", price: 16000, cost: 13000, stock: 6, min: 5 },
+  { id: "p11", code: storeCode(11), name: "Sabun Mandi", unit: "batang", cat: "rumah", price: 4500, cost: 3500, stock: 30, min: 10 },
+  { id: "p12", code: storeCode(12), name: "Sampo Sachet", unit: "sachet", cat: "rumah", price: 1000, cost: 700, stock: 0, min: 20 },
+  { id: "p13", code: storeCode(13), name: "Pasta Gigi 190 g", unit: "tube", cat: "rumah", price: 12000, cost: 9500, stock: 11, min: 5 },
+  { id: "p14", code: storeCode(14), name: "Deterjen 800 g", unit: "pak", cat: "rumah", price: 21000, cost: 17500, stock: 3, min: 5 },
+  { id: "p15", code: storeCode(15), name: "Keripik Singkong", unit: "bungkus", cat: "makanan", price: 8000, cost: 6000, stock: 25, min: 8 },
+  { id: "p16", code: storeCode(16), name: "Biskuit Kelapa", unit: "bungkus", cat: "makanan", price: 9500, cost: 7400, stock: 17, min: 6 },
 ];
 
 /** Transaksi yang sudah terjadi hari ini: [menit yang lalu, metode, [produk, jumlah][]]. */
@@ -570,8 +610,10 @@ function KasirView({
   const hits = !fq
     ? products
     : products
-        .filter((p) => p.name.toLowerCase().includes(fq))
-        .sort((a, b) => Number(!a.name.toLowerCase().startsWith(fq)) - Number(!b.name.toLowerCase().startsWith(fq)));
+        .map((p) => ({ p, r: matchRank(p, fq) }))
+        .filter((x) => x.r >= 0)
+        .sort((a, b) => a.r - b.r)
+        .map((x) => x.p);
   const hiAt = Math.min(hi, Math.max(hits.length - 1, 0));
   useEffect(() => {
     /* fokus ke kolom cari saat halaman dibuka (tidak di layar sentuh, supaya keyboard tidak langsung muncul) */
@@ -594,7 +636,7 @@ function KasirView({
   }, [hiAt]);
 
   const q = ctx.query.trim().toLowerCase();
-  const shown = products.filter((p) => (cat === "all" || p.cat === cat) && (!q || p.name.toLowerCase().includes(q)));
+  const shown = products.filter((p) => (cat === "all" || p.cat === cat) && (!q || matchRank(p, q) >= 0));
   const lines = Object.entries(cart)
     .map(([id, qty]) => ({ p: products.find((x) => x.id === id), qty }))
     .filter((x): x is { p: Product; qty: number } => !!x.p && x.qty > 0);
@@ -651,7 +693,8 @@ function KasirView({
       setHi((hiAt + d + hits.length) % Math.max(hits.length, 1));
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (fq || movedRef.current) pickHit(hits[hiAt]);
+      if (fq && hits.length === 0) ctx.toast(`Tidak ada barang dengan nama atau kode “${find.trim()}”`);
+      else if (fq || movedRef.current) pickHit(hits[hiAt]);
     } else if (e.key === "Escape" && find) {
       e.preventDefault();
       setFind("");
@@ -730,13 +773,13 @@ function KasirView({
                   movedRef.current = false;
                 }}
                 onKeyDown={onFindKey}
-                placeholder="Ketik nama produk…"
+                placeholder="Ketik nama / kode, atau scan barcode…"
                 autoComplete="off"
                 role="combobox"
                 aria-expanded="true"
                 aria-controls={`${uid}-hits`}
                 aria-activedescendant={hits.length ? `${uid}-hit-${hiAt}` : undefined}
-                aria-label="Cari produk"
+                aria-label="Cari nama atau kode produk"
                 className="hd-field !h-[52px] !pl-11 text-[17px] font-bold"
               />
             </div>
@@ -779,7 +822,7 @@ function KasirView({
                     <span className="min-w-0">
                       <span className="block truncate text-[14.5px] font-bold leading-[1.3]">{p.name}</span>
                       <span className="block text-xs text-[var(--hd-faint)]">
-                        {rp(p.price)} / {p.unit} ·{" "}
+                        <span className="font-mono">{p.code}</span> · {rp(p.price)} / {p.unit} ·{" "}
                         {out ? <span className="font-semibold text-[var(--hd-rose)]">habis</span> : left <= p.min ? <span className="font-semibold text-[var(--hd-amber)]">sisa {left}</span> : `stok ${left}`}
                       </span>
                     </span>
@@ -1190,7 +1233,7 @@ function StokView({
   const need = [...(alerts.out ? out : []), ...(alerts.low ? low : [])];
 
   const shown = products
-    .filter((p) => (filter === "all" || levelOf(p) === filter) && (cat === "all" || p.cat === cat) && (!q || p.name.toLowerCase().includes(q)))
+    .filter((p) => (filter === "all" || levelOf(p) === filter) && (cat === "all" || p.cat === cat) && (!q || matchRank(p, q) >= 0))
     .sort((a, b) => LEVEL_RANK[levelOf(a)] - LEVEL_RANK[levelOf(b)]);
 
   const kpis = [
@@ -1297,7 +1340,7 @@ function StokView({
                       <span className="min-w-0">
                         <span className="block truncate text-[14.5px] font-bold">{p.name}</span>
                         <span className="block truncate text-xs text-[var(--hd-faint)]">
-                          {catLabel(p.cat)} · per {p.unit}
+                          {catLabel(p.cat)} · per {p.unit} · <span className="font-mono">{p.code}</span>
                         </span>
                       </span>
                     </span>
@@ -1506,6 +1549,7 @@ const FIELD_LABEL = "grid gap-1.5 text-[13px] font-bold text-muted-foreground";
 function ProductDialog({
   open,
   product,
+  products,
   defaultMin,
   onClose,
   onSave,
@@ -1514,6 +1558,8 @@ function ProductDialog({
   open: boolean;
   /** null: tambah barang baru. */
   product: Product | null;
+  /** Semua barang, untuk memastikan kode tidak dobel. */
+  products: Product[];
   defaultMin: number;
   onClose: () => void;
   onSave: (d: ProductDraft) => void;
@@ -1523,8 +1569,12 @@ function ProductDialog({
   const [price, setPrice] = useState("");
   const [cost, setCost] = useState("");
   const [confirmDel, setConfirmDel] = useState(false);
+  const [code, setCode] = useState("");
+  const codeRef = useRef<HTMLInputElement>(null);
+  const uid = useId();
   useEffect(() => {
     if (!open) return;
+    setCode(product?.code ?? "");
     setPrice(product ? String(product.price) : "");
     setCost(product ? String(product.cost) : "");
     setConfirmDel(false);
@@ -1532,12 +1582,21 @@ function ProductDialog({
 
   const pr = Number(price) || 0;
   const co = Number(cost) || 0;
+  const others = products.filter((p) => p.id !== product?.id);
+  const cleanCode = normCode(code);
+  const dup = cleanCode ? others.find((p) => p.code === cleanCode) : undefined;
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const name = String(f.get("name") ?? "").trim();
+    if (dup) {
+      codeRef.current?.focus();
+      return;
+    }
     if (!name || pr <= 0) return;
     onSave({
+      /* kosong: dibuatkan kode toko otomatis */
+      code: cleanCode || newCode(others),
       name,
       cat: (String(f.get("cat")) as Cat) || "makanan",
       unit: String(f.get("unit") ?? "").trim() || "pcs",
@@ -1555,6 +1614,36 @@ function ProductDialog({
           Nama barang
           <input ref={firstRef} name="name" required maxLength={40} defaultValue={product?.name} placeholder="mis. Kecap Manis 520 ml" className="hd-field" />
         </label>
+        <div className={FIELD_LABEL}>
+          <label htmlFor={`${uid}-code`}>Kode / barcode</label>
+          <span className="flex gap-2">
+            <input
+              ref={codeRef}
+              id={`${uid}-code`}
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              /* scanner barcode mengirim Enter setelah kode: pindah ke kolom berikutnya, jangan langsung simpan */
+              onKeyDown={(e) => {
+                if (e.key !== "Enter") return;
+                e.preventDefault();
+                (e.currentTarget.form?.elements.namedItem("cat") as HTMLElement | null)?.focus();
+              }}
+              maxLength={24}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="Scan / ketik, kosong = otomatis"
+              aria-invalid={!!dup}
+              aria-describedby={`${uid}-code-note`}
+              className="hd-field font-mono"
+            />
+            <button type="button" onClick={() => setCode(newCode(others))} className={`${BTN_GHOST} shrink-0 !px-3 !text-[13.5px]`}>
+              Buat kode
+            </button>
+          </span>
+          <span id={`${uid}-code-note`} className={`text-[12.5px] font-semibold ${dup ? "text-[var(--hd-rose)]" : "font-medium text-[var(--hd-faint)]"}`}>
+            {dup ? `Kode ini sudah dipakai ${dup.name}. Satu kode hanya untuk satu barang.` : "Pakai barcode di kemasan. Barang tanpa barcode dapat kode toko berawalan 200."}
+          </span>
+        </div>
         <div className="grid grid-cols-2 gap-3">
           <label className={FIELD_LABEL}>
             Kategori
@@ -3069,6 +3158,18 @@ function parseBackup(text: string): { savedAt: Date; data: Snapshot } {
     return Object.fromEntries(keys.map((k) => [k, num(o[k], what)])) as Record<T, number>;
   };
   const uniq = <T extends { id: string }>(rows: T[], what: string): T[] => (new Set(rows.map((r) => r.id)).size === rows.length ? rows : bad(what));
+  /** Kode barang harus unik; barang tanpa kode diberi kode toko baru. */
+  const withCodes = (rows: Product[]): Product[] => {
+    const coded = rows.filter((r) => r.code);
+    if (new Set(coded.map((r) => r.code)).size !== coded.length) bad("kode barang (ada yang dobel)");
+    const taken = [...coded];
+    return rows.map((r) => {
+      if (r.code) return r;
+      const next = { ...r, code: newCode(taken) };
+      taken.push(next);
+      return next;
+    });
+  };
 
   let raw: unknown;
   try {
@@ -3087,9 +3188,11 @@ function parseBackup(text: string): { savedAt: Date; data: Snapshot } {
   return {
     savedAt: date(root.savedAt, "tanggal simpan"),
     data: {
-      products: uniq(
+      products: withCodes(uniq(
         list(d.products, "daftar barang").map((p) => ({
           id: str(p.id, "barang"),
+          /* file lama belum punya kode: diisi otomatis di bawah */
+          code: typeof p.code === "string" ? normCode(p.code) : "",
           name: str(p.name, "nama barang"),
           unit: str(p.unit, "satuan barang"),
           cat: oneOf(p.cat, cats, "kategori barang"),
@@ -3099,7 +3202,7 @@ function parseBackup(text: string): { savedAt: Date; data: Snapshot } {
           min: num(p.min, "stok minimum"),
         })),
         "daftar barang",
-      ),
+      )),
       sales: uniq(
         list(d.sales, "transaksi").map((s) => {
           const lines = list(s.lines, "isi transaksi").map((l) => ({
@@ -4012,7 +4115,7 @@ export default function SmartStore({
   }, [trayOpen]);
 
   const ctx: Ctx = { go, query, toast };
-  const searchLabel = view === "kasir" ? "Cari produk" : view === "stok" ? "Cari barang" : "Cari produk (buka kasir)";
+  const searchLabel = view === "kasir" ? "Cari nama atau kode" : view === "stok" ? "Cari barang atau kode" : "Cari produk (buka kasir)";
   /* Di luar kasir & stok, Enter di kolom cari membuka kasir dengan kata kunci itu. */
   const searchJumps = view !== "kasir" && view !== "stok";
   const store: StoreData = { products, sales, history, expenses, target: goal * 1_000_000 };
@@ -4360,7 +4463,7 @@ export default function SmartStore({
         {!pos && <TabBar view={view} onGo={go} uid={uid} stokBadge={stockWarn.length} stokOut={stockOut} />}
 
         <ExpenseDialog open={expDialog} onClose={closeExpense} onSave={saveExpense} />
-        <ProductDialog open={prodDialog.open} product={prodDialog.product} defaultMin={alerts.defaultMin} onClose={closeProdDialog} onSave={saveProduct} onDelete={deleteProduct} />
+        <ProductDialog open={prodDialog.open} product={prodDialog.product} products={products} defaultMin={alerts.defaultMin} onClose={closeProdDialog} onSave={saveProduct} onDelete={deleteProduct} />
         <RestockDialog product={restockFor} onClose={closeRestock} onSave={restock} />
 
         <div className="pointer-events-none fixed inset-x-0 bottom-[150px] z-[60] flex justify-center px-4 lg:bottom-6" aria-live="polite">
