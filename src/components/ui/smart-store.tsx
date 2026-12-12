@@ -11,10 +11,12 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type Dispatch,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
+  type SetStateAction,
 } from "react";
 import { AnimatePresence, MotionConfig, animate, motion, useMotionValue, useReducedMotion, useSpring } from "motion/react";
 import {
@@ -166,6 +168,8 @@ interface SaleLine {
   qty: number;
   price: number;
   cost: number;
+  /** Kategori saat terjual, supaya laporan per kategori tetap benar walau barangnya sudah dihapus. Transaksi lama belum punya. */
+  cat?: Cat;
 }
 
 interface Sale {
@@ -254,7 +258,7 @@ function makeCode(at: Date, taken: string[]): string {
   return code;
 }
 
-const lineOf = (p: Product, qty: number): SaleLine => ({ pid: p.id, name: p.name, qty, price: p.price, cost: p.cost });
+const lineOf = (p: Product, qty: number): SaleLine => ({ pid: p.id, name: p.name, qty, price: p.price, cost: p.cost, cat: p.cat });
 const totalOf = (lines: SaleLine[]) => lines.reduce((a, l) => a + l.qty * l.price, 0);
 
 function seedSales(): Sale[] {
@@ -596,6 +600,8 @@ function KasirView({
   ctx,
   products,
   sales,
+  cart,
+  setCart,
   onCheckout,
   pos = false,
   page = "katalog",
@@ -604,6 +610,9 @@ function KasirView({
   ctx: Ctx;
   products: Product[];
   sales: Sale[];
+  /** Isi keranjang (id barang → jumlah). Disimpan di komponen utama supaya tidak hilang saat pindah menu atau mode. */
+  cart: Record<string, number>;
+  setCart: Dispatch<SetStateAction<Record<string, number>>>;
   onCheckout: (lines: SaleLine[], method: PayMethod, debt?: Debt) => { sale: Sale; warn: string | null };
   /** Mode kasir: satu layar penuh hanya untuk transaksi (tanpa ringkasan & kartu manajemen). */
   pos?: boolean;
@@ -613,14 +622,17 @@ function KasirView({
 }) {
   const uid = useId();
   const [cat, setCat] = useState<CatFilter>("all");
-  const [cart, setCart] = useState<Record<string, number>>({});
   const [method, setMethod] = useState<PayMethod>("tunai");
   const [cash, setCash] = useState("");
   const [debtName, setDebtName] = useState("");
   const [debtNote, setDebtNote] = useState("");
   const cartRef = useRef<HTMLElement>(null);
   /* nama yang pernah berhutang, untuk saran isian */
-  const debtors = useMemo(() => [...new Set(sales.filter((s) => s.debt).map((s) => s.debt!.name))].sort((a, b) => a.localeCompare(b, "id")), [sales]);
+  const debtors = useMemo(() => {
+    const byKey = new Map<string, string>();
+    for (const s of sales) if (s.debt && !byKey.has(s.debt.name.toLowerCase())) byKey.set(s.debt.name.toLowerCase(), s.debt.name);
+    return [...byKey.values()].sort((a, b) => a.localeCompare(b, "id"));
+  }, [sales]);
 
   /* ---- halaman cari cepat: ketik nama, Enter menambah ke keranjang ---- */
   const cari = pos && page === "cepat";
@@ -666,7 +678,9 @@ function KasirView({
   const total = lines.reduce((a, l) => a + l.qty * l.p.price, 0);
   const paid = method === "tunai" ? Number(cash) || 0 : total;
   const change = paid - total;
-  const canPay = count > 0 && (method !== "tunai" || paid >= total) && (method !== "hutang" || !!debtName.trim());
+  /* stok bisa berkurang setelah barang masuk keranjang (tab/perangkat lain, edit stok): jangan sampai terjual melebihi sisa */
+  const over = lines.filter((l) => l.qty > l.p.stock);
+  const canPay = count > 0 && over.length === 0 && (method !== "tunai" || paid >= total) && (method !== "hutang" || !!debtName.trim());
   /* hutang pembeli ini yang masih belum dibayar */
   const owed = method === "hutang" && debtName.trim() ? sales.filter((s) => isUnpaid(s) && s.debt!.name.toLowerCase() === debtName.trim().toLowerCase()) : [];
   const quick = [...new Set([total, ceilTo(total, 10_000), ceilTo(total, 50_000), ceilTo(total, 100_000)])].filter((v) => v > 0).slice(0, 4);
@@ -727,9 +741,26 @@ function KasirView({
       setHi(0);
     }
   };
+  /** Samakan jumlah di keranjang dengan stok yang tersisa sekarang. */
+  const fitStock = () =>
+    setCart((c) => {
+      const n = { ...c };
+      for (const { p } of over) {
+        if (p.stock > 0) n[p.id] = p.stock;
+        else delete n[p.id];
+      }
+      return n;
+    });
   const pay = () => {
+    if (over.length) {
+      ctx.toast(`Stok berubah: ${over.map((l) => (l.p.stock ? `${l.p.name} tinggal ${l.p.stock}` : `${l.p.name} habis`)).join(", ")}`);
+      return;
+    }
     if (!canPay) return;
-    const debt: Debt | undefined = method === "hutang" ? { name: debtName.trim().replace(/\s+/g, " "), ...(debtNote.trim() ? { note: debtNote.trim() } : {}) } : undefined;
+    /* nama yang sudah pernah dipakai (beda huruf besar/kecil) disamakan, supaya satu orang tidak jadi dua */
+    const typed = debtName.trim().replace(/\s+/g, " ");
+    const name = debtors.find((n) => n.toLowerCase() === typed.toLowerCase()) ?? typed;
+    const debt: Debt | undefined = method === "hutang" ? { name, ...(debtNote.trim() ? { note: debtNote.trim() } : {}) } : undefined;
     const { sale, warn } = onCheckout(
       lines.map((l) => lineOf(l.p, l.qty)),
       method,
@@ -738,6 +769,8 @@ function KasirView({
     const head = debt ? `Hutang ${debt.name} dicatat · ${sale.code} · ${rp(sale.total)}` : `Transaksi ${sale.code} berhasil · ${rp(sale.total)}`;
     ctx.toast(`${head}${method === "tunai" && change > 0 ? ` · kembali ${rp(change)}` : ""}${warn ? `. ⚠ ${warn}` : ""}`);
     clear();
+    /* pembeli berikutnya mulai dari Tunai lagi, terutama supaya tidak sengaja tercatat sebagai hutang */
+    setMethod("tunai");
     /* cari cepat: langsung siap untuk pembeli berikutnya */
     if (cari && window.matchMedia("(pointer: fine)").matches) findRef.current?.focus();
   };
@@ -1085,7 +1118,11 @@ function KasirView({
                         >
                           <Plus className="h-4 w-4" strokeWidth={2.2} aria-hidden="true" />
                         </button>
-                        {qty >= p.stock && <span className="ml-1 text-[11.5px] font-semibold text-[var(--hd-amber)]">stok maks.</span>}
+                        {qty > p.stock ? (
+                          <span className="ml-1 text-[11.5px] font-bold text-[var(--hd-rose)]">{p.stock ? `stok tinggal ${p.stock}` : "stok habis"}</span>
+                        ) : (
+                          qty >= p.stock && <span className="ml-1 text-[11.5px] font-semibold text-[var(--hd-amber)]">stok maks.</span>
+                        )}
                       </span>
                     </motion.li>
                   ))}
@@ -1093,6 +1130,18 @@ function KasirView({
               </ul>
             )}
           </div>
+
+          {over.length > 0 && (
+            <div role="alert" className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl bg-[var(--hd-rose-bg)] px-3 py-2.5 text-[13px]">
+              <TriangleAlert className="h-4 w-4 flex-none text-[var(--hd-rose)]" strokeWidth={2.2} aria-hidden="true" />
+              <span className="min-w-0 flex-1 text-muted-foreground">
+                <b className="text-foreground">Stok berubah.</b> {over.map((l) => (l.p.stock ? `${l.p.name} tinggal ${l.p.stock}` : `${l.p.name} habis`)).join(", ")}.
+              </span>
+              <button type="button" onClick={fitStock} className="h-8 rounded-[9px] bg-card px-2.5 text-[12.5px] font-bold shadow-[inset_0_0_0_1px_var(--hd-hair-strong)] hover:bg-muted">
+                Sesuaikan
+              </button>
+            </div>
+          )}
 
           <div className={`mt-3 grid gap-3.5 border-t border-border pt-3.5 ${cari ? "xl:grid-cols-2 xl:items-end xl:gap-x-6" : ""}`}>
             <p className="flex items-baseline justify-between gap-3">
@@ -1225,7 +1274,9 @@ function KasirView({
               <Receipt className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" />
               {count === 0
                 ? "Pilih produk dulu"
-                : method === "tunai" && paid < total
+                : over.length
+                  ? "Stok kurang, sesuaikan keranjang"
+                  : method === "tunai" && paid < total
                   ? "Masukkan uang diterima"
                   : method === "hutang"
                     ? debtName.trim()
@@ -2103,7 +2154,7 @@ function statOf(date: Date, sales: Sale[], products: Product[]): DayStat {
       omzet += l.qty * l.price;
       laba += l.qty * (l.price - l.cost);
       items += l.qty;
-      const c = products.find((p) => p.id === l.pid)?.cat;
+      const c = l.cat ?? products.find((p) => p.id === l.pid)?.cat;
       if (c) cat[c] += l.qty * l.price;
     }
   }
@@ -2196,8 +2247,8 @@ function DashboardView({ ctx, store, onAddExpense, onDebts }: { ctx: Ctx; store:
   const owedTotal = unpaid.reduce((a, s) => a + s.total, 0);
   const paidCount = store.sales.filter((s) => s.debt?.paidAt).length;
   const byName = [...unpaid.reduce((m, s) => {
-    const k = s.debt!.name;
-    const r = m.get(k) ?? { name: k, n: 0, total: 0, since: s.at };
+    const k = s.debt!.name.toLowerCase();
+    const r = m.get(k) ?? { name: s.debt!.name, n: 0, total: 0, since: s.at };
     r.n++;
     r.total += s.total;
     if (s.at < r.since) r.since = s.at;
@@ -2210,7 +2261,9 @@ function DashboardView({ ctx, store, onAddExpense, onDebts }: { ctx: Ctx; store:
   const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
   const prevStart = Math.round((startOfDay(now).getTime() - new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime()) / DAY);
   const month = sumRange(days, 0, dom - 1);
-  const prevMonth = sumRange(days, prevStart - dom + 1, prevStart);
+  /* bulan lalu bisa lebih pendek (31 Mar vs Februari): ambil paling banyak sampai akhir bulan lalu, jangan masuk ke bulan ini */
+  const prevDays = Math.min(dom, new Date(now.getFullYear(), now.getMonth(), 0).getDate());
+  const prevMonth = sumRange(days, prevStart - prevDays + 1, prevStart);
   const growth = pct(month.omzet, prevMonth.omzet);
   const goalPct = Math.round((month.omzet / target) * 100);
   const projection = (month.omzet / dom) * daysInMonth;
@@ -2343,7 +2396,7 @@ function DashboardView({ ctx, store, onAddExpense, onDebts }: { ctx: Ctx; store:
                     <Trend up={growth >= 0} onHero>
                       {Math.abs(growth)}%
                     </Trend>
-                    dibanding {dom} hari pertama bulan lalu
+                    {prevDays < dom ? "dibanding sebulan penuh bulan lalu" : `dibanding ${dom} hari pertama bulan lalu`}
                   </>
                 ) : (
                   "Belum ada data bulan lalu untuk dibandingkan"
@@ -3512,6 +3565,8 @@ function parseBackup(text: string): { savedAt: Date; data: Snapshot } {
             qty: num(l.qty, "isi transaksi"),
             price: num(l.price, "isi transaksi"),
             cost: num(l.cost, "isi transaksi"),
+            /* transaksi lama belum menyimpan kategori */
+            ...(l.cat === undefined ? {} : { cat: oneOf(l.cat, cats, "kategori transaksi") }),
           }));
           const method = oneOf(s.method, methods, "metode bayar");
           const debt = debtOf(s.debt);
@@ -3792,7 +3847,7 @@ interface SettingsProps {
   saveFailed: boolean;
   onSave: () => void;
   onImport: (data: Snapshot) => void;
-  onClear: (withProducts: boolean) => void;
+  onClear: (withProducts: boolean, keepDebts: boolean) => void;
 }
 
 function SettingsView({ uid, store, themePick, onTheme, accentId, customAccent, onAccent, goal, onGoal, saveFailed, onSave, onImport, onClear }: SettingsProps) {
@@ -3804,6 +3859,9 @@ function SettingsView({ uid, store, themePick, onTheme, accentId, customAccent, 
   const clearRef = useRef<HTMLButtonElement>(null);
   const [clearing, setClearing] = useState(false);
   const [withProducts, setWithProducts] = useState(false);
+  /* hutang yang belum dibayar adalah uang toko yang masih di luar: bawaannya ikut disimpan */
+  const [keepDebts, setKeepDebts] = useState(true);
+  const unpaid = store.sales.filter(isUnpaid);
   const closeClear = useCallback(() => {
     setClearing(false);
     clearRef.current?.focus();
@@ -3980,6 +4038,17 @@ function SettingsView({ uid, store, themePick, onTheme, accentId, customAccent, 
             <span className={CARD_SUB}>Kalau tidak dicentang, barang, harga, dan jumlah stoknya tetap ada.</span>
           </span>
         </label>
+        {unpaid.length > 0 && (
+          <label className="flex cursor-pointer items-start gap-3 rounded-xl bg-[var(--hd-rose-bg)] p-3.5">
+            <input type="checkbox" checked={keepDebts} onChange={(e) => setKeepDebts(e.target.checked)} className="mt-0.5 h-[18px] w-[18px] flex-none accent-[var(--hd-a700)]" />
+            <span>
+              <b className="block font-bold">
+                Simpan {unpaid.length} hutang yang belum dibayar ({rp(unpaid.reduce((a, s) => a + s.total, 0))})
+              </b>
+              <span className={CARD_SUB}>Kalau tidak dicentang, catatan siapa yang masih berhutang ikut terhapus.</span>
+            </span>
+          </label>
+        )}
         <div className="mt-1.5 flex flex-wrap justify-end gap-2.5">
           <button type="button" onClick={onSave} className={`${BTN_GHOST} sm:mr-auto`}>
             <Download className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" />
@@ -3991,7 +4060,7 @@ function SettingsView({ uid, store, themePick, onTheme, accentId, customAccent, 
           <button
             type="button"
             onClick={() => {
-              onClear(withProducts);
+              onClear(withProducts, keepDebts && unpaid.length > 0);
               closeClear();
             }}
             className={`${BTN} bg-[#b23333] text-white hover:bg-[#962828]`}
@@ -4198,6 +4267,8 @@ export default function SmartStore({
   const [searchOpen, setSearchOpen] = useState(false);
   const [trayOpen, setTrayOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<{ id: number; msg: string } | null>(null);
+  /* keranjang kasir: tetap ada saat pindah menu atau masuk/keluar mode kasir */
+  const [cart, setCart] = useState<Record<string, number>>({});
   const mainRef = useRef<HTMLElement>(null);
   const trayRef = useRef<HTMLDivElement>(null);
   const bellRef = useRef<HTMLButtonElement>(null);
@@ -4436,15 +4507,20 @@ export default function SmartStore({
   const saveFile = () => toast(`Disimpan ke ${downloadBackup(snap)}`);
   const importFile = (d: Snapshot) => {
     applyData(d);
+    setCart({});
     toast(`Data diganti · ${d.products.length} barang, ${d.sales.length} transaksi`);
   };
-  /* Target dan pengaturan peringatan stok tetap dipertahankan. */
-  const clearData = (withProducts: boolean) => {
-    setSales([]);
+  /* Target dan pengaturan peringatan stok tetap dipertahankan. Hutang yang belum dibayar bisa ikut disimpan. */
+  const clearData = (withProducts: boolean, keepDebts: boolean) => {
+    const kept = keepDebts ? sales.filter(isUnpaid) : [];
+    setSales(kept);
     setHistory([]);
     setExpenses([]);
-    if (withProducts) setProducts([]);
-    toast(withProducts ? "Data dikosongkan. Tambah barang pertamamu di Stok." : "Data dikosongkan. Barang di Stok tetap ada.");
+    if (withProducts) {
+      setProducts([]);
+      setCart({});
+    }
+    toast(`${withProducts ? "Data dikosongkan. Tambah barang pertamamu di Stok." : "Data dikosongkan. Barang di Stok tetap ada."}${kept.length ? ` ${kept.length} hutang belum dibayar tetap disimpan.` : ""}`);
   };
   const openExpense = () => {
     newBtnFocus.current = document.activeElement as HTMLElement | null;
@@ -4721,7 +4797,7 @@ export default function SmartStore({
         {/* ---- mode kasir: produk + keranjang mengisi seluruh layar ---- */}
         {pos && (
           <main className="min-w-0 flex-1 px-3 pb-4 pt-3 lg:min-h-0 lg:overflow-hidden lg:px-5 lg:pb-5 lg:pt-4">
-            <KasirView ctx={ctx} products={products} sales={sales} onCheckout={checkout} pos page={posPage} />
+            <KasirView ctx={ctx} products={products} sales={sales} cart={cart} setCart={setCart} onCheckout={checkout} pos page={posPage} />
           </main>
         )}
 
@@ -4736,7 +4812,7 @@ export default function SmartStore({
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0, y: 10, transition: { duration: 0.16, ease: "easeIn" } }}
               >
-                {view === "kasir" && <KasirView ctx={ctx} products={products} sales={sales} onCheckout={checkout} onPos={enterPos} />}
+                {view === "kasir" && <KasirView ctx={ctx} products={products} sales={sales} cart={cart} setCart={setCart} onCheckout={checkout} onPos={enterPos} />}
                 {view === "stok" && (
                   <StokView
                     ctx={ctx}
