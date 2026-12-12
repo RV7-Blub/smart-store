@@ -27,6 +27,8 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  CircleCheck,
+  HandCoins,
   Landmark,
   LayoutDashboard,
   LayoutGrid,
@@ -49,6 +51,7 @@ import {
   Sun,
   Trash2,
   TriangleAlert,
+  Undo2,
   Upload,
   type LucideIcon,
 } from "lucide-react";
@@ -86,7 +89,8 @@ export interface SmartStoreProps {
 
 type Cat = "makanan" | "minuman" | "sembako" | "rumah";
 type CatFilter = Cat | "all";
-type PayMethod = "tunai" | "qris" | "transfer";
+/** "hutang": barang dibawa dulu, dibayar belakangan (kasbon). */
+type PayMethod = "tunai" | "qris" | "transfer" | "hutang";
 
 interface Product {
   id: string;
@@ -173,6 +177,17 @@ interface Sale {
   lines: SaleLine[];
   total: number;
   method: PayMethod;
+  /** Hanya untuk transaksi hutang: siapa yang berhutang dan kapan dilunasi. */
+  debt?: Debt;
+}
+
+interface Debt {
+  /** Nama pembeli yang berhutang. */
+  name: string;
+  /** Catatan bebas: no. HP, janji bayar, dll. */
+  note?: string;
+  /** Waktu dilunasi; kosong berarti belum bayar. */
+  paidAt?: Date;
 }
 
 const CATS: { v: CatFilter; label: string }[] = [
@@ -192,6 +207,7 @@ const METHODS: { v: PayMethod; label: string; icon: LucideIcon }[] = [
   { v: "tunai", label: "Tunai", icon: Banknote },
   { v: "qris", label: "QRIS", icon: QrCode },
   { v: "transfer", label: "Transfer", icon: Landmark },
+  { v: "hutang", label: "Hutang", icon: HandCoins },
 ];
 
 const SEED_PRODUCTS: Product[] = [
@@ -213,13 +229,15 @@ const SEED_PRODUCTS: Product[] = [
   { id: "p16", code: storeCode(16), name: "Biskuit Kelapa", unit: "bungkus", cat: "makanan", price: 9500, cost: 7400, stock: 17, min: 6 },
 ];
 
-/** Transaksi yang sudah terjadi hari ini: [menit yang lalu, metode, [produk, jumlah][]]. */
-const SEED_BASKETS: [number, PayMethod, [string, number][]][] = [
+/** Transaksi yang sudah terjadi hari ini: [menit yang lalu, metode, [produk, jumlah][], nama penghutang]. */
+const SEED_BASKETS: [number, PayMethod, [string, number][], string?][] = [
+  [410, "hutang", [["p2", 1], ["p4", 1]], "Bu Sri"],
   [372, "tunai", [["p1", 5], ["p6", 4]]],
   [341, "qris", [["p2", 1], ["p3", 2]]],
   [298, "tunai", [["p7", 3], ["p8", 2]]],
   [244, "transfer", [["p5", 1], ["p4", 2], ["p1", 10]]],
   [187, "tunai", [["p13", 1], ["p11", 2]]],
+  [150, "hutang", [["p1", 5], ["p6", 6]], "Pak Darto"],
   [121, "qris", [["p9", 2], ["p10", 1]]],
   [64, "tunai", [["p6", 10], ["p7", 1]]],
   [22, "tunai", [["p14", 1], ["p1", 3]]],
@@ -242,12 +260,12 @@ const totalOf = (lines: SaleLine[]) => lines.reduce((a, l) => a + l.qty * l.pric
 function seedSales(): Sale[] {
   const now = Date.now();
   const codes: string[] = [];
-  return SEED_BASKETS.map(([ago, method, items], i) => {
+  return SEED_BASKETS.map(([ago, method, items, debtor], i) => {
     const lines = items.map(([pid, qty]) => lineOf(SEED_PRODUCTS.find((p) => p.id === pid)!, qty));
     const at = new Date(now - ago * 60_000);
     const code = makeCode(at, codes);
     codes.push(code);
-    return { id: `s${i + 1}`, no: i + 1, code, at, lines, total: totalOf(lines), method };
+    return { id: `s${i + 1}`, no: i + 1, code, at, lines, total: totalOf(lines), method, ...(debtor ? { debt: { name: debtor } } : {}) };
   });
 }
 
@@ -320,9 +338,9 @@ const STYLE = `
 .hd-root,.hd-card{transition:background-color .45s var(--hd-ease),color .45s var(--hd-ease)}
 .hd-root :where(button,a,input,select,[tabindex]):focus-visible{outline:none;box-shadow:0 0 0 2px var(--card),0 0 0 4px var(--hd-a600)}
 .hd-card{position:relative;min-width:0;padding:20px;border-radius:18px;background:var(--card);box-shadow:inset 0 0 0 1px var(--border),var(--hd-shadow)}
-.hd-dash{display:grid;gap:14px;grid-template-columns:minmax(0,1fr);grid-template-areas:"hero" "lab" "ins" "wk" "top" "rst" "exp"}
-@media (min-width:768px){.hd-dash{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"hero hero" "lab ins" "wk wk" "top rst" "exp exp"}}
-@media (min-width:1180px){.hd-dash{grid-template-columns:repeat(12,minmax(0,1fr));grid-template-areas:"hero hero hero hero hero hero hero lab lab lab lab lab" "wk wk wk wk wk top top top top ins ins ins" "exp exp exp exp exp exp rst rst rst rst rst rst"}}
+.hd-dash{display:grid;gap:14px;grid-template-columns:minmax(0,1fr);grid-template-areas:"hero" "debt" "lab" "ins" "wk" "top" "rst" "exp"}
+@media (min-width:768px){.hd-dash{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"hero hero" "lab debt" "wk wk" "top rst" "ins ins" "exp exp"}}
+@media (min-width:1180px){.hd-dash{grid-template-columns:repeat(12,minmax(0,1fr));grid-template-areas:"hero hero hero hero hero hero hero lab lab lab lab lab" "wk wk wk wk wk top top top top debt debt debt" "exp exp exp exp ins ins ins ins rst rst rst rst"}}
 .hd-rgrid{display:grid;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"k1 k2" "k3 k4" "ln ln" "fn fn" "sr sr" "ld ld" "hx hx"}
 @media (min-width:768px){.hd-rgrid{grid-template-columns:repeat(4,minmax(0,1fr));grid-template-areas:"k1 k2 k3 k4" "ln ln ln ln" "fn fn sr sr" "ld ld ld ld" "hx hx hx hx"}}
 @media (min-width:1180px){.hd-rgrid{grid-template-columns:repeat(12,minmax(0,1fr));grid-template-areas:"k1 k1 k1 k2 k2 k2 k3 k3 k3 k4 k4 k4" "ln ln ln ln ln ln ln ln fn fn fn fn" "sr sr sr sr sr ld ld ld ld ld ld ld" "hx hx hx hx hx hx hx hx hx hx hx hx"}}
@@ -586,7 +604,7 @@ function KasirView({
   ctx: Ctx;
   products: Product[];
   sales: Sale[];
-  onCheckout: (lines: SaleLine[], method: PayMethod) => { sale: Sale; warn: string | null };
+  onCheckout: (lines: SaleLine[], method: PayMethod, debt?: Debt) => { sale: Sale; warn: string | null };
   /** Mode kasir: satu layar penuh hanya untuk transaksi (tanpa ringkasan & kartu manajemen). */
   pos?: boolean;
   /** Halaman mode kasir. Keranjang tetap sama saat pindah halaman. */
@@ -598,7 +616,11 @@ function KasirView({
   const [cart, setCart] = useState<Record<string, number>>({});
   const [method, setMethod] = useState<PayMethod>("tunai");
   const [cash, setCash] = useState("");
+  const [debtName, setDebtName] = useState("");
+  const [debtNote, setDebtNote] = useState("");
   const cartRef = useRef<HTMLElement>(null);
+  /* nama yang pernah berhutang, untuk saran isian */
+  const debtors = useMemo(() => [...new Set(sales.filter((s) => s.debt).map((s) => s.debt!.name))].sort((a, b) => a.localeCompare(b, "id")), [sales]);
 
   /* ---- halaman cari cepat: ketik nama, Enter menambah ke keranjang ---- */
   const cari = pos && page === "cepat";
@@ -644,7 +666,9 @@ function KasirView({
   const total = lines.reduce((a, l) => a + l.qty * l.p.price, 0);
   const paid = method === "tunai" ? Number(cash) || 0 : total;
   const change = paid - total;
-  const canPay = count > 0 && (method !== "tunai" || paid >= total);
+  const canPay = count > 0 && (method !== "tunai" || paid >= total) && (method !== "hutang" || !!debtName.trim());
+  /* hutang pembeli ini yang masih belum dibayar */
+  const owed = method === "hutang" && debtName.trim() ? sales.filter((s) => isUnpaid(s) && s.debt!.name.toLowerCase() === debtName.trim().toLowerCase()) : [];
   const quick = [...new Set([total, ceilTo(total, 10_000), ceilTo(total, 50_000), ceilTo(total, 100_000)])].filter((v) => v > 0).slice(0, 4);
 
   /* angka hari ini: dihitung otomatis dari setiap transaksi */
@@ -673,6 +697,8 @@ function KasirView({
   const clear = () => {
     setCart({});
     setCash("");
+    setDebtName("");
+    setDebtNote("");
   };
   /** Tambah hasil cari ke keranjang, lalu kosongkan kolom cari untuk barang berikutnya. */
   const pickHit = (p: Product | undefined) => {
@@ -703,11 +729,14 @@ function KasirView({
   };
   const pay = () => {
     if (!canPay) return;
+    const debt: Debt | undefined = method === "hutang" ? { name: debtName.trim().replace(/\s+/g, " "), ...(debtNote.trim() ? { note: debtNote.trim() } : {}) } : undefined;
     const { sale, warn } = onCheckout(
       lines.map((l) => lineOf(l.p, l.qty)),
       method,
+      debt,
     );
-    ctx.toast(`Transaksi ${sale.code} berhasil · ${rp(sale.total)}${method === "tunai" && change > 0 ? ` · kembali ${rp(change)}` : ""}${warn ? `. ⚠ ${warn}` : ""}`);
+    const head = debt ? `Hutang ${debt.name} dicatat · ${sale.code} · ${rp(sale.total)}` : `Transaksi ${sale.code} berhasil · ${rp(sale.total)}`;
+    ctx.toast(`${head}${method === "tunai" && change > 0 ? ` · kembali ${rp(change)}` : ""}${warn ? `. ⚠ ${warn}` : ""}`);
     clear();
     /* cari cepat: langsung siap untuk pembeli berikutnya */
     if (cari && window.matchMedia("(pointer: fine)").matches) findRef.current?.focus();
@@ -933,7 +962,16 @@ function KasirView({
                         </span>
                         <span className="min-w-0">
                           <span className="block text-sm font-bold leading-[1.3]">
-                            <span className="font-mono tracking-[0.02em]">{s.code}</span> <span className="font-semibold text-[var(--hd-faint)]">· {fmtClock.format(s.at)} · {M.label}</span>
+                            <span className="font-mono tracking-[0.02em]">{s.code}</span>{" "}
+                            <span className="font-semibold text-[var(--hd-faint)]">
+                              · {fmtClock.format(s.at)} · {M.label}
+                              {s.debt ? ` ${s.debt.name}` : ""}
+                            </span>
+                            {s.debt && (
+                              <span className="ml-1.5 align-middle">
+                                <Pill tone={s.debt.paidAt ? "good" : "rose"}>{s.debt.paidAt ? "Lunas" : "Belum bayar"}</Pill>
+                              </span>
+                            )}
                           </span>
                           <span className="block truncate text-xs text-[var(--hd-faint)]">{s.lines.map((l) => `${l.name} ×${l.qty}`).join(", ")}</span>
                         </span>
@@ -1066,7 +1104,7 @@ function KasirView({
 
             <div>
               <p className="mb-2 text-[13px] font-bold text-muted-foreground">Metode bayar</p>
-              <div role="radiogroup" aria-label="Metode bayar" className="grid grid-cols-3 gap-2">
+              <div role="radiogroup" aria-label="Metode bayar" className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-2">
                 {METHODS.map((m) => {
                   const on = m.v === method;
                   return (
@@ -1125,6 +1163,52 @@ function KasirView({
                   </p>
                 )}
               </div>
+            ) : method === "hutang" ? (
+              <div className="grid gap-2">
+                <label className={FIELD_LABEL}>
+                  Nama pembeli
+                  <input
+                    type="text"
+                    list={`${uid}-debtors`}
+                    placeholder="Contoh: Bu Sri"
+                    value={debtName}
+                    onChange={(e) => setDebtName(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && pay()}
+                    autoComplete="off"
+                    maxLength={40}
+                    className="hd-field text-[15px] font-bold"
+                  />
+                  <datalist id={`${uid}-debtors`}>
+                    {debtors.map((n) => (
+                      <option key={n} value={n} />
+                    ))}
+                  </datalist>
+                </label>
+                <label className={FIELD_LABEL}>
+                  <span>
+                    Catatan <span className="font-medium text-[var(--hd-faint)]">(opsional)</span>
+                  </span>
+                  <input
+                    type="text"
+                    placeholder="No. HP, janji bayar tanggal…"
+                    value={debtNote}
+                    onChange={(e) => setDebtNote(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && pay()}
+                    autoComplete="off"
+                    maxLength={80}
+                    className="hd-field"
+                  />
+                </label>
+                <p className="rounded-xl bg-[var(--hd-rose-bg)] px-3 py-2.5 text-[13px] text-muted-foreground">
+                  {owed.length ? (
+                    <>
+                      <b className="text-foreground">{debtName.trim()}</b> masih punya {owed.length} hutang belum dibayar ({rp(owed.reduce((a, s) => a + s.total, 0))}).
+                    </>
+                  ) : (
+                    "Barang dibawa sekarang, bayar belakangan. Stok tetap berkurang. Tandai lunas di Beranda → Hutang pelanggan."
+                  )}
+                </p>
+              </div>
             ) : (
               <p className="rounded-xl bg-muted px-3 py-2.5 text-[13px] text-muted-foreground">
                 {method === "qris" ? "Tunjukkan QRIS toko ke pembeli, lalu konfirmasi setelah dana masuk." : "Cek mutasi rekening toko, lalu konfirmasi setelah dana masuk."}
@@ -1139,7 +1223,15 @@ function KasirView({
               className={`${BTN} h-12 w-full text-[15px] ${canPay ? "bg-[var(--hd-a700)] text-[var(--hd-on)] hover:bg-[var(--hd-a800)]" : "cursor-not-allowed bg-muted text-[var(--hd-faint)]"}`}
             >
               <Receipt className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" />
-              {count === 0 ? "Pilih produk dulu" : method === "tunai" && paid < total ? "Masukkan uang diterima" : `Bayar ${rp(total)}`}
+              {count === 0
+                ? "Pilih produk dulu"
+                : method === "tunai" && paid < total
+                  ? "Masukkan uang diterima"
+                  : method === "hutang"
+                    ? debtName.trim()
+                      ? `Catat hutang ${rp(total)}`
+                      : "Isi nama pembeli"
+                    : `Bayar ${rp(total)}`}
             </motion.button>
           </div>
         </motion.aside>
@@ -1775,6 +1867,127 @@ function RestockDialog({ product, onClose, onSave }: { product: Product | null; 
   );
 }
 
+/* ================================================================ HUTANG */
+
+type DebtTab = "belum" | "lunas";
+const fmtDebtDay = new Intl.DateTimeFormat("id-ID", { weekday: "short", day: "numeric", month: "short" });
+
+/** Daftar transaksi hutang: tandai sudah bayar atau kembalikan ke belum bayar. */
+function DebtDialog({ open, sales, onClose, onPaid }: { open: boolean; sales: Sale[]; onClose: () => void; onPaid: (id: string, paid: boolean) => void }) {
+  const uid = useId();
+  const [tab, setTab] = useState<DebtTab>("belum");
+  const [q, setQ] = useState("");
+  useEffect(() => {
+    if (!open) return;
+    setTab("belum");
+    setQ("");
+  }, [open]);
+
+  const all = sales.filter((s) => s.method === "hutang" && s.debt);
+  const unpaid = all.filter((s) => !s.debt!.paidAt);
+  const paid = all.filter((s) => s.debt!.paidAt);
+  const needle = q.trim().toLowerCase();
+  const shown = (tab === "belum" ? [...unpaid].sort((a, b) => a.at.getTime() - b.at.getTime()) : [...paid].sort((a, b) => b.debt!.paidAt!.getTime() - a.debt!.paidAt!.getTime())).filter(
+    (s) => !needle || s.debt!.name.toLowerCase().includes(needle) || s.code.includes(needle),
+  );
+  const owed = unpaid.reduce((a, s) => a + s.total, 0);
+  const shownTotal = shown.reduce((a, s) => a + s.total, 0);
+
+  return (
+    <Modal open={open} onClose={onClose} title="Hutang pelanggan">
+      <div className="grid grid-cols-2 gap-2.5">
+        <p className="rounded-xl bg-[var(--hd-rose-bg)] px-3 py-2.5">
+          <span className="block text-[12.5px] font-semibold text-muted-foreground">Belum dibayar</span>
+          <b className="block text-lg font-extrabold tracking-[-0.03em] text-[var(--hd-rose)]">{rp(owed)}</b>
+        </p>
+        <p className="rounded-xl bg-[var(--hd-good-bg)] px-3 py-2.5">
+          <span className="block text-[12.5px] font-semibold text-muted-foreground">Sudah dilunasi</span>
+          <b className="block text-lg font-extrabold tracking-[-0.03em] text-[var(--hd-good)]">{rp(paid.reduce((a, s) => a + s.total, 0))}</b>
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2.5">
+        <Seg
+          id={`${uid}-tab`}
+          label="Status hutang"
+          value={tab}
+          onChange={setTab}
+          options={[
+            { v: "belum", label: `Belum bayar (${unpaid.length})` },
+            { v: "lunas", label: `Sudah bayar (${paid.length})` },
+          ]}
+        />
+      </div>
+      <label className="relative block">
+        <span className="sr-only">Cari nama pelanggan atau kode transaksi</span>
+        <Search className="pointer-events-none absolute left-3 top-1/2 h-[18px] w-[18px] -translate-y-1/2 text-muted-foreground" strokeWidth={1.8} aria-hidden="true" />
+        <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Cari nama pelanggan atau kode" autoComplete="off" className="hd-field hd-search !pl-[38px]" />
+      </label>
+
+      <ul className="hd-scroll -mx-1 grid max-h-[min(46vh,420px)] content-start gap-2 overflow-y-auto px-1" aria-label={tab === "belum" ? "Hutang belum dibayar" : "Hutang sudah dibayar"}>
+        <AnimatePresence initial={false}>
+          {shown.map((s) => {
+            const d = s.debt!;
+            return (
+              <motion.li
+                key={s.id}
+                layout
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, x: tab === "belum" ? 24 : -24, transition: { duration: 0.2 } }}
+                transition={{ duration: 0.3, ease: EASE }}
+                className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 rounded-xl px-3 py-2.5 shadow-[inset_0_0_0_1px_var(--border)]"
+              >
+                <span className="min-w-0">
+                  <span className="block truncate text-[14.5px] font-bold">{d.name}</span>
+                  <span className="block text-xs text-[var(--hd-faint)]">
+                    <span className="font-mono">{s.code}</span> · {fmtDebtDay.format(s.at)}, {fmtClock.format(s.at)}
+                  </span>
+                </span>
+                <b className={`text-right text-[15px] font-extrabold ${d.paidAt ? "" : "text-[var(--hd-rose)]"}`}>{rp(s.total)}</b>
+                <span className="col-span-2 -mt-1 block truncate text-xs text-muted-foreground">{s.lines.map((l) => `${l.name} ×${l.qty}`).join(", ")}</span>
+                {d.note && <span className="col-span-2 -mt-1.5 block text-xs italic text-muted-foreground">“{d.note}”</span>}
+                <span className="col-span-2 flex flex-wrap items-center justify-between gap-2">
+                  {d.paidAt ? (
+                    <>
+                      <Pill tone="good">Lunas {fmtDebtDay.format(d.paidAt)}</Pill>
+                      <button type="button" onClick={() => onPaid(s.id, false)} className={`${BTN_GHOST} h-9 rounded-[9px] px-3 text-[13px]`}>
+                        <Undo2 className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+                        Belum bayar
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <Pill tone="rose">Belum bayar</Pill>
+                      <button type="button" onClick={() => onPaid(s.id, true)} className={`${BTN_PRIMARY} h-9 rounded-[9px] px-3 text-[13px]`} aria-label={`Tandai hutang ${d.name} ${rp(s.total)} sudah bayar`}>
+                        <CircleCheck className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+                        Sudah bayar
+                      </button>
+                    </>
+                  )}
+                </span>
+              </motion.li>
+            );
+          })}
+        </AnimatePresence>
+        {shown.length === 0 && (
+          <li className="rounded-xl px-3 py-7 text-center text-[13.5px] text-[var(--hd-faint)] shadow-[inset_0_0_0_1.5px_var(--border)]">
+            {needle ? `Tidak ada hutang yang cocok dengan “${q.trim()}”.` : tab === "belum" ? "Tidak ada hutang yang belum dibayar. 🎉" : "Belum ada hutang yang dilunasi."}
+          </li>
+        )}
+      </ul>
+
+      <div className="flex items-center justify-between gap-3 border-t border-border pt-3.5">
+        <span className="text-[13px] text-muted-foreground">
+          {shown.length} transaksi · <b className="text-foreground">{rp(shownTotal)}</b>
+        </span>
+        <button type="button" onClick={onClose} className={BTN_GHOST}>
+          Tutup
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
 /* ========================================================= DATA KEUANGAN */
 
 type ExpCat = "sewa" | "gaji" | "listrik" | "operasional";
@@ -1821,7 +2034,9 @@ const EXP_CATS: { v: ExpCat; label: string; c: string }[] = [
 const expOf = (c: ExpCat) => EXP_CATS.find((e) => e.v === c) ?? EXP_CATS[0]!;
 
 const CAT_COLOR: Record<Cat, string> = { makanan: "var(--hd-cat-2)", minuman: "var(--hd-cat-1)", sembako: "var(--hd-cat-4)", rumah: "var(--hd-cat-3)" };
-const METHOD_COLOR: Record<PayMethod, string> = { tunai: "var(--hd-cat-3)", qris: "var(--hd-cat-1)", transfer: "var(--hd-cat-4)" };
+const METHOD_COLOR: Record<PayMethod, string> = { tunai: "var(--hd-cat-3)", qris: "var(--hd-cat-1)", transfer: "var(--hd-cat-4)", hutang: "var(--hd-rose)" };
+/** Transaksi hutang yang belum dibayar. */
+const isUnpaid = (s: Sale) => s.method === "hutang" && !!s.debt && !s.debt.paidAt;
 
 /** Rata-rata unit terjual per hari, dasar data riwayat contoh. */
 const DAILY_BASE: Record<string, number> = { p1: 14, p2: 1.2, p3: 3, p4: 2.5, p5: 2, p6: 22, p7: 8, p8: 12, p9: 4, p10: 2, p11: 3, p12: 6, p13: 1.2, p14: 1.5, p15: 3, p16: 2.5 };
@@ -1841,7 +2056,7 @@ const daysAgo = (n: number) => {
 const dayIndex = (d: Date) => Math.round((startOfDay(new Date()).getTime() - startOfDay(d).getTime()) / DAY);
 const isToday = (s: Sale) => dayIndex(s.at) === 0;
 const emptyCat = (): Record<Cat, number> => ({ makanan: 0, minuman: 0, sembako: 0, rumah: 0 });
-const emptyMethod = (): Record<PayMethod, number> => ({ tunai: 0, qris: 0, transfer: 0 });
+const emptyMethod = (): Record<PayMethod, number> => ({ tunai: 0, qris: 0, transfer: 0, hutang: 0 });
 
 /** Riwayat penjualan 180 hari ke belakang (indeks 0 = kemarin). Data contoh yang stabil. */
 function seedHistory(): DayStat[] {
@@ -1868,7 +2083,7 @@ function seedHistory(): DayStat[] {
     }
     const t = 0.46 + rnd() * 0.16;
     const qr = 0.27 + rnd() * 0.12;
-    out.push({ date, omzet, laba, trx: Math.max(1, Math.round(items / 3.4)), items, units, cat, method: { tunai: omzet * t, qris: omzet * qr, transfer: omzet * Math.max(0, 1 - t - qr) } });
+    out.push({ date, omzet, laba, trx: Math.max(1, Math.round(items / 3.4)), items, units, cat, method: { tunai: omzet * t, qris: omzet * qr, transfer: omzet * Math.max(0, 1 - t - qr), hutang: 0 } });
   }
   return out;
 }
@@ -1970,11 +2185,24 @@ function useDays({ sales, products, history }: StoreData) {
 
 /* ============================================================ DASHBOARD */
 
-function DashboardView({ ctx, store, onAddExpense }: { ctx: Ctx; store: StoreData; onAddExpense: () => void }) {
+function DashboardView({ ctx, store, onAddExpense, onDebts }: { ctx: Ctx; store: StoreData; onAddExpense: () => void; onDebts: () => void }) {
   const uid = useId();
   const reduce = useReducedMotion();
   const { products, expenses, target } = store;
   const days = useDays(store);
+
+  /* hutang pelanggan yang belum dibayar, dikelompokkan per nama */
+  const unpaid = store.sales.filter(isUnpaid);
+  const owedTotal = unpaid.reduce((a, s) => a + s.total, 0);
+  const paidCount = store.sales.filter((s) => s.debt?.paidAt).length;
+  const byName = [...unpaid.reduce((m, s) => {
+    const k = s.debt!.name;
+    const r = m.get(k) ?? { name: k, n: 0, total: 0, since: s.at };
+    r.n++;
+    r.total += s.total;
+    if (s.at < r.since) r.since = s.at;
+    return m.set(k, r);
+  }, new Map<string, { name: string; n: number; total: number; since: Date }>()).values()].sort((a, b) => b.total - a.total);
 
   /* bulan ini vs hari yang sama bulan lalu */
   const now = new Date();
@@ -2187,6 +2415,57 @@ function DashboardView({ ctx, store, onAddExpense }: { ctx: Ctx; store: StoreDat
               </li>
             ))}
           </ul>
+        </motion.article>
+
+        {/* hutang pelanggan */}
+        <motion.article {...land(2)} className="hd-card flex flex-col" style={{ gridArea: "debt" }} aria-labelledby={`${uid}-debt`}>
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 id={`${uid}-debt`} className={`${CARD_TITLE} inline-flex items-center gap-2`}>
+                <HandCoins className="h-[18px] w-[18px] text-[var(--hd-ink-accent)]" strokeWidth={2} aria-hidden="true" />
+                Hutang pelanggan
+              </h2>
+              <p className={CARD_SUB}>Belum dibayar · semua waktu</p>
+            </div>
+            <Pill tone={unpaid.length ? "rose" : "good"}>{unpaid.length ? `${unpaid.length} transaksi` : "Lunas semua"}</Pill>
+          </div>
+          <button type="button" onClick={onDebts} className="group mt-3 grid gap-1 rounded-xl text-left" aria-label={`Atur hutang: ${unpaid.length} transaksi belum dibayar, total ${rp(owedTotal)}`}>
+            <span className={`text-[clamp(28px,2.4vw,34px)] font-extrabold leading-none tracking-[-0.045em] ${owedTotal ? "text-[var(--hd-rose)]" : ""}`}>
+              <Num value={owedTotal} fmt={rp} delay={0.3} />
+            </span>
+            <span className="text-[13px] text-muted-foreground">
+              {unpaid.length ? (
+                <>
+                  <b className="text-foreground">{unpaid.length}</b> transaksi hutang dari <b className="text-foreground">{byName.length}</b> pelanggan
+                </>
+              ) : paidCount ? (
+                `${paidCount} hutang sudah dilunasi`
+              ) : (
+                "Belum ada transaksi hutang"
+              )}
+            </span>
+          </button>
+          <ul className="mt-3 grid gap-1.5">
+            {byName.slice(0, 3).map((r) => (
+              <li key={r.name}>
+                <button type="button" onClick={onDebts} className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2.5 rounded-xl bg-muted px-3 py-2 text-left transition-colors hover:bg-[var(--hd-hair-strong)]">
+                  <span className="min-w-0">
+                    <span className="block truncate text-[13.5px] font-bold">{r.name}</span>
+                    <span className="block text-xs text-[var(--hd-faint)]">
+                      {r.n} transaksi · sejak {fmtDay.format(r.since)}
+                    </span>
+                  </span>
+                  <b className="text-[13.5px] font-extrabold">{rp(r.total)}</b>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-auto pt-3.5">
+            <button type="button" onClick={onDebts} className={`${BTN_GHOST} h-10 w-full text-[13.5px]`}>
+              Atur pembayaran hutang
+              <ChevronRight className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+            </button>
+          </div>
         </motion.article>
 
         {/* penjualan 7 hari */}
@@ -2665,10 +2944,10 @@ function ReportsView({ ctx, store }: { ctx: Ctx; store: StoreData }) {
   const top = rows[0]?.v || 1;
 
   const exportCsv = () => {
-    const lines = [["Tanggal", "Omzet", "Laba kotor", "Transaksi", "Item terjual", "Tunai", "QRIS", "Transfer"].join(";")];
+    const lines = [["Tanggal", "Omzet", "Laba kotor", "Transaksi", "Item terjual", "Tunai", "QRIS", "Transfer", "Hutang"].join(";")];
     for (let i = n - 1; i >= 0; i--) {
       const d = days[i]!;
-      lines.push([isoDate(d.date), d.omzet, d.laba, d.trx, d.items, d.method.tunai, d.method.qris, d.method.transfer].map((x) => (typeof x === "number" ? Math.round(x) : x)).join(";"));
+      lines.push([isoDate(d.date), d.omzet, d.laba, d.trx, d.items, d.method.tunai, d.method.qris, d.method.transfer, d.method.hutang].map((x) => (typeof x === "number" ? Math.round(x) : x)).join(";"));
     }
     const url = URL.createObjectURL(new Blob(["﻿" + lines.join("\n")], { type: "text/csv;charset=utf-8" }));
     const a = document.createElement("a");
@@ -2878,7 +3157,7 @@ function HistoryCard({ sales, days }: { sales: Sale[]; days: number }) {
   const needle = q.trim().toLowerCase();
   const inRange = sales.filter((s) => s.at.getTime() >= from);
   const shown = inRange
-    .filter((s) => !needle || s.code.includes(needle) || s.lines.some((l) => l.name.toLowerCase().includes(needle)))
+    .filter((s) => !needle || s.code.includes(needle) || s.lines.some((l) => l.name.toLowerCase().includes(needle)) || !!s.debt?.name.toLowerCase().includes(needle))
     .sort((a, b) => b.at.getTime() - a.at.getTime());
   const sum = shown.reduce((a, s) => a + s.total, 0);
 
@@ -2951,6 +3230,7 @@ function HistoryCard({ sales, days }: { sales: Sale[]; days: number }) {
                 <span className="hidden items-center gap-1.5 text-sm font-semibold lg:inline-flex">
                   <M.icon className="h-4 w-4 text-muted-foreground" strokeWidth={1.8} aria-hidden="true" />
                   {M.label}
+                  {s.debt && <span className={`h-2 w-2 rounded-full ${s.debt.paidAt ? "bg-[var(--hd-good)]" : "bg-[var(--hd-rose)]"}`} title={s.debt.paidAt ? "Lunas" : "Belum bayar"} />}
                 </span>
                 <span className="hidden text-right font-extrabold lg:block">{rp(s.total)}</span>
                 <ChevronDown className={`hidden h-[18px] w-[18px] text-muted-foreground transition-transform lg:block ${isOpen ? "rotate-180" : ""}`} strokeWidth={2} aria-hidden="true" />
@@ -2982,7 +3262,14 @@ function HistoryCard({ sales, days }: { sales: Sale[]; days: number }) {
                       <p className="mt-2.5 flex flex-wrap justify-between gap-x-4 gap-y-1 border-t border-border pt-2.5 text-[13px] text-muted-foreground">
                         <span className="inline-flex items-center gap-1.5">
                           <M.icon className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
-                          {M.label} · laba kotor <b className="text-[var(--hd-good)]">{rp(laba)}</b>
+                          {M.label}
+                          {s.debt && (
+                            <>
+                              {" "}
+                              <b className="text-foreground">{s.debt.name}</b> ({s.debt.paidAt ? `lunas ${fmtDay.format(s.debt.paidAt)}` : "belum bayar"})
+                            </>
+                          )}{" "}
+                          · laba kotor <b className="text-[var(--hd-good)]">{rp(laba)}</b>
                         </span>
                         <span>
                           Total <b className="text-foreground">{rp(s.total)}</b>
@@ -3184,6 +3471,20 @@ function parseBackup(text: string): { savedAt: Date; data: Snapshot } {
   const d = obj(root.data, "data toko");
   const cats = Object.keys(CAT_COLOR) as Cat[];
   const methods = METHODS.map((m) => m.v);
+  /** Ringkasan per metode. File lama belum punya "hutang": dianggap 0. */
+  const methodNums = (v: unknown, what: string) => {
+    const o = obj(v, what);
+    return nums({ hutang: 0, ...o }, methods, what);
+  };
+  const debtOf = (v: unknown): Debt | undefined => {
+    if (v === undefined || v === null) return undefined;
+    const o = obj(v, "data hutang");
+    return {
+      name: str(o.name, "nama penghutang"),
+      ...(typeof o.note === "string" && o.note.trim() ? { note: o.note } : {}),
+      ...(o.paidAt !== undefined && o.paidAt !== null ? { paidAt: date(o.paidAt, "tanggal lunas") } : {}),
+    };
+  };
   const al = obj(d.alerts, "pengaturan stok");
   return {
     savedAt: date(root.savedAt, "tanggal simpan"),
@@ -3212,7 +3513,10 @@ function parseBackup(text: string): { savedAt: Date; data: Snapshot } {
             price: num(l.price, "isi transaksi"),
             cost: num(l.cost, "isi transaksi"),
           }));
-          return { id: str(s.id, "transaksi"), no: num(s.no, "transaksi"), code: str(s.code, "kode transaksi"), at: date(s.at, "waktu transaksi"), lines, total: totalOf(lines), method: oneOf(s.method, methods, "metode bayar") };
+          const method = oneOf(s.method, methods, "metode bayar");
+          const debt = debtOf(s.debt);
+          if (method === "hutang" && !debt) bad("nama penghutang");
+          return { id: str(s.id, "transaksi"), no: num(s.no, "transaksi"), code: str(s.code, "kode transaksi"), at: date(s.at, "waktu transaksi"), lines, total: totalOf(lines), method, ...(method === "hutang" ? { debt } : {}) };
         }),
         "transaksi",
       ),
@@ -3226,7 +3530,7 @@ function parseBackup(text: string): { savedAt: Date; data: Snapshot } {
           trx: num(h.trx, "riwayat harian"),
           items: num(h.items, "riwayat harian"),
           units: nums(units, Object.keys(units), "riwayat harian"),
-          method: nums(h.method, methods, "riwayat harian"),
+          method: methodNums(h.method, "riwayat harian"),
           cat: nums(h.cat, cats, "riwayat harian"),
         };
       }),
@@ -3959,7 +4263,7 @@ export default function SmartStore({
   }, [applyData]);
 
   /* Satu transaksi: catat penjualan dan kurangi stok sekaligus. */
-  const checkout = (lines: SaleLine[], method: PayMethod): { sale: Sale; warn: string | null } => {
+  const checkout = (lines: SaleLine[], method: PayMethod, debt?: Debt): { sale: Sale; warn: string | null } => {
     const at = new Date();
     const sale: Sale = {
       id: `s${Date.now()}`,
@@ -3972,6 +4276,7 @@ export default function SmartStore({
       lines,
       total: totalOf(lines),
       method,
+      ...(method === "hutang" && debt ? { debt } : {}),
     };
     setSales((s) => [...s, sale]);
     setProducts((ps) =>
@@ -4018,6 +4323,15 @@ export default function SmartStore({
     setProducts((ps) => ps.map((p) => (p.id === target.id ? { ...p, stock: p.stock + qty } : p)));
     setRestockFor(null);
     toast(`Stok ${target.name} +${qty} → ${target.stock + qty} ${target.unit}`);
+  };
+  /* Hutang: tandai sudah bayar (lunas sekarang) atau kembalikan ke belum bayar. */
+  const [debtOpen, setDebtOpen] = useState(false);
+  const closeDebts = useCallback(() => setDebtOpen(false), []);
+  const setDebtPaid = (id: string, paid: boolean) => {
+    const s = sales.find((x) => x.id === id);
+    if (!s?.debt) return;
+    setSales((ss) => ss.map((x) => (x.id === id && x.debt ? { ...x, debt: paid ? { ...x.debt, paidAt: new Date() } : { name: x.debt.name, ...(x.debt.note ? { note: x.debt.note } : {}) } } : x)));
+    toast(paid ? `Hutang ${s.debt.name} ${rp(s.total)} lunas` : `Hutang ${s.debt.name} ${rp(s.total)} dikembalikan ke belum bayar`);
   };
   const closeProdDialog = useCallback(() => setProdDialog({ open: false, product: null }), []);
   const closeRestock = useCallback(() => setRestockFor(null), []);
@@ -4434,7 +4748,7 @@ export default function SmartStore({
                     onRestock={setRestockFor}
                   />
                 )}
-                {view === "home" && <DashboardView ctx={ctx} store={store} onAddExpense={openExpense} />}
+                {view === "home" && <DashboardView ctx={ctx} store={store} onAddExpense={openExpense} onDebts={() => setDebtOpen(true)} />}
                 {view === "reports" && <ReportsView ctx={ctx} store={store} />}
                 {view === "settings" && (
                   <SettingsView
@@ -4465,6 +4779,7 @@ export default function SmartStore({
         <ExpenseDialog open={expDialog} onClose={closeExpense} onSave={saveExpense} />
         <ProductDialog open={prodDialog.open} product={prodDialog.product} products={products} defaultMin={alerts.defaultMin} onClose={closeProdDialog} onSave={saveProduct} onDelete={deleteProduct} />
         <RestockDialog product={restockFor} onClose={closeRestock} onSave={restock} />
+        <DebtDialog open={debtOpen} sales={sales} onClose={closeDebts} onPaid={setDebtPaid} />
 
         <div className="pointer-events-none fixed inset-x-0 bottom-[150px] z-[60] flex justify-center px-4 lg:bottom-6" aria-live="polite">
           <AnimatePresence>
