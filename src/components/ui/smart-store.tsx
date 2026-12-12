@@ -183,6 +183,23 @@ interface Sale {
   method: PayMethod;
   /** Hanya untuk transaksi hutang: siapa yang berhutang dan kapan dilunasi. */
   debt?: Debt;
+  /** Waktu transaksi dibatalkan. Transaksi batal tidak dihitung di omzet, laba, maupun hutang. */
+  voidedAt?: Date;
+  /** Alasan batal (opsional). */
+  voidReason?: string;
+  /** Riwayat retur. Barang yang diretur sudah dikurangi dari `lines` dan `total`. */
+  returns?: SaleReturn[];
+}
+
+/** Satu kali retur: barang yang dikembalikan pembeli. */
+interface SaleReturn {
+  at: Date;
+  lines: SaleLine[];
+  /** Total yang dikembalikan ke pembeli (atau dipotong dari hutang). */
+  amount: number;
+  /** Barang masuk lagi ke stok (false: rusak/dibuang). */
+  restock: boolean;
+  reason?: string;
 }
 
 interface Debt {
@@ -603,6 +620,7 @@ function KasirView({
   cart,
   setCart,
   onCheckout,
+  onFix,
   pos = false,
   page = "katalog",
   onPos,
@@ -614,6 +632,8 @@ function KasirView({
   cart: Record<string, number>;
   setCart: Dispatch<SetStateAction<Record<string, number>>>;
   onCheckout: (lines: SaleLine[], method: PayMethod, debt?: Debt) => { sale: Sale; warn: string | null };
+  /** Buka dialog batal / retur untuk satu transaksi. */
+  onFix?: (id: string) => void;
   /** Mode kasir: satu layar penuh hanya untuk transaksi (tanpa ringkasan & kartu manajemen). */
   pos?: boolean;
   /** Halaman mode kasir. Keranjang tetap sama saat pindah halaman. */
@@ -686,7 +706,7 @@ function KasirView({
   const quick = [...new Set([total, ceilTo(total, 10_000), ceilTo(total, 50_000), ceilTo(total, 100_000)])].filter((v) => v > 0).slice(0, 4);
 
   /* angka hari ini: dihitung otomatis dari setiap transaksi */
-  const today = sales.filter(isToday);
+  const today = sales.filter((s) => isLive(s) && isToday(s));
   const omzet = today.reduce((a, s) => a + s.total, 0);
   const laba = today.reduce((a, s) => a + s.lines.reduce((b, l) => b + (l.price - l.cost) * l.qty, 0), 0);
   const items = today.reduce((a, s) => a + s.lines.reduce((b, l) => b + l.qty, 0), 0);
@@ -988,27 +1008,48 @@ function KasirView({
                         initial={{ opacity: 0, y: -8 }}
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ duration: 0.4, ease: EASE }}
-                        className={`grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 py-2 ${i ? "border-t border-border" : ""}`}
+                        className={i ? "border-t border-border" : ""}
                       >
-                        <span className="grid h-8 w-8 place-items-center rounded-[9px] bg-muted text-muted-foreground" aria-hidden="true">
-                          <M.icon className="h-4 w-4" strokeWidth={1.8} />
-                        </span>
-                        <span className="min-w-0">
-                          <span className="block text-sm font-bold leading-[1.3]">
-                            <span className="font-mono tracking-[0.02em]">{s.code}</span>{" "}
-                            <span className="font-semibold text-[var(--hd-faint)]">
-                              · {fmtClock.format(s.at)} · {M.label}
-                              {s.debt ? ` ${s.debt.name}` : ""}
-                            </span>
-                            {s.debt && (
-                              <span className="ml-1.5 align-middle">
-                                <Pill tone={s.debt.paidAt ? "good" : "rose"}>{s.debt.paidAt ? "Lunas" : "Belum bayar"}</Pill>
-                              </span>
-                            )}
+                        <button
+                          type="button"
+                          onClick={() => onFix?.(s.id)}
+                          aria-label={`Transaksi ${s.code}, ${rp(s.total)}${s.voidedAt ? ", dibatalkan" : ""}. Buka batal / retur`}
+                          title="Batal / retur transaksi"
+                          className="-mx-2 grid w-[calc(100%+16px)] grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 rounded-[10px] px-2 py-2 text-left transition-colors hover:bg-muted"
+                        >
+                          <span className="grid h-8 w-8 place-items-center rounded-[9px] bg-muted text-muted-foreground" aria-hidden="true">
+                            <M.icon className="h-4 w-4" strokeWidth={1.8} />
                           </span>
-                          <span className="block truncate text-xs text-[var(--hd-faint)]">{s.lines.map((l) => `${l.name} ×${l.qty}`).join(", ")}</span>
-                        </span>
-                        <span className="text-right text-sm font-extrabold">{rp(s.total)}</span>
+                          <span className="min-w-0">
+                            <span className="block text-sm font-bold leading-[1.3]">
+                              <span className={`font-mono tracking-[0.02em] ${s.voidedAt ? "text-[var(--hd-faint)] line-through" : ""}`}>{s.code}</span>{" "}
+                              <span className="font-semibold text-[var(--hd-faint)]">
+                                · {fmtClock.format(s.at)} · {M.label}
+                                {s.debt ? ` ${s.debt.name}` : ""}
+                              </span>
+                              {s.voidedAt ? (
+                                <span className="ml-1.5 align-middle">
+                                  <Pill tone="rose">Dibatalkan</Pill>
+                                </span>
+                              ) : (
+                                <>
+                                  {s.debt && (
+                                    <span className="ml-1.5 align-middle">
+                                      <Pill tone={s.debt.paidAt ? "good" : "rose"}>{s.debt.paidAt ? "Lunas" : "Belum bayar"}</Pill>
+                                    </span>
+                                  )}
+                                  {s.returns?.length ? (
+                                    <span className="ml-1.5 align-middle">
+                                      <Pill tone="amber">Retur</Pill>
+                                    </span>
+                                  ) : null}
+                                </>
+                              )}
+                            </span>
+                            <span className="block truncate text-xs text-[var(--hd-faint)]">{(s.lines.length ? s.lines : (s.returns ?? []).flatMap((r) => r.lines)).map((l) => `${l.name} ×${l.qty}`).join(", ")}</span>
+                          </span>
+                          <span className={`text-right text-sm font-extrabold ${s.voidedAt ? "text-[var(--hd-faint)] line-through" : ""}`}>{rp(s.total)}</span>
+                        </button>
                       </motion.li>
                     );
                   })}
@@ -1934,7 +1975,7 @@ function DebtDialog({ open, sales, onClose, onPaid }: { open: boolean; sales: Sa
     setQ("");
   }, [open]);
 
-  const all = sales.filter((s) => s.method === "hutang" && s.debt);
+  const all = sales.filter((s) => isLive(s) && s.method === "hutang" && s.debt);
   const unpaid = all.filter((s) => !s.debt!.paidAt);
   const paid = all.filter((s) => s.debt!.paidAt);
   const needle = q.trim().toLowerCase();
@@ -2039,6 +2080,190 @@ function DebtDialog({ open, sales, onClose, onPaid }: { open: boolean; sales: Sa
   );
 }
 
+/* ========================================================= BATAL & RETUR */
+
+type FixMode = "retur" | "batal";
+const fmtFixStamp = new Intl.DateTimeFormat("id-ID", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+/** Batalkan seluruh transaksi atau retur sebagian barang. */
+function FixDialog({
+  sale,
+  onClose,
+  onVoid,
+  onReturn,
+}: {
+  sale: Sale | null;
+  onClose: () => void;
+  onVoid: (id: string, restock: boolean, reason: string) => void;
+  onReturn: (id: string, qty: Record<string, number>, restock: boolean, reason: string) => void;
+}) {
+  const uid = useId();
+  const [mode, setMode] = useState<FixMode>("retur");
+  const [qty, setQty] = useState<Record<string, number>>({});
+  const [restock, setRestock] = useState(true);
+  const [reason, setReason] = useState("");
+  const saleId = sale?.id;
+  useEffect(() => {
+    if (!saleId) return;
+    setMode("retur");
+    setQty({});
+    setRestock(true);
+    setReason("");
+  }, [saleId]);
+
+  const s = sale;
+  const M = s ? METHODS.find((m) => m.v === s.method)! : null;
+  const back = s ? s.lines.map((l) => ({ l, n: Math.min(l.qty, qty[l.pid] ?? 0) })).filter((x) => x.n > 0) : [];
+  const backTotal = back.reduce((a, x) => a + x.n * x.l.price, 0);
+  const backCount = back.reduce((a, x) => a + x.n, 0);
+  const all = s ? back.length === s.lines.length && back.every((x) => x.n === x.l.qty) : false;
+  const amount = mode === "batal" ? (s?.total ?? 0) : backTotal;
+  const owes = s ? isUnpaid(s) : false;
+  const can = !!s && !s.voidedAt && (mode === "batal" ? s.lines.length > 0 : backCount > 0);
+  const submit = () => {
+    if (!s || !can) return;
+    const why = reason.trim();
+    if (mode === "batal") onVoid(s.id, restock, why);
+    else onReturn(s.id, Object.fromEntries(back.map((x) => [x.l.pid, x.n])), restock, why);
+  };
+
+  return (
+    <Modal open={!!s} onClose={onClose} title="Batal / retur transaksi">
+      {s && M && (
+        <>
+          <p className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 rounded-xl bg-muted px-3 py-2.5">
+            <span className="grid h-9 w-9 place-items-center rounded-[10px] bg-card text-muted-foreground" aria-hidden="true">
+              <M.icon className="h-[18px] w-[18px]" strokeWidth={1.8} />
+            </span>
+            <span className="min-w-0">
+              <b className="block font-mono tracking-[0.02em]">{s.code}</b>
+              <span className="block truncate text-xs text-muted-foreground">
+                {fmtFixStamp.format(s.at)} · {M.label}
+                {s.debt ? ` ${s.debt.name} (${s.debt.paidAt ? "lunas" : "belum bayar"})` : ""}
+              </span>
+            </span>
+            <b className="text-right text-base font-extrabold">{rp(s.total)}</b>
+          </p>
+
+          {s.voidedAt ? (
+            <p className="rounded-xl bg-[var(--hd-rose-bg)] px-3 py-2.5 text-[13.5px] text-muted-foreground">
+              Transaksi ini sudah <b className="text-[var(--hd-rose)]">dibatalkan</b> pada {fmtFixStamp.format(s.voidedAt)}
+              {s.voidReason ? ` (${s.voidReason})` : ""}.
+            </p>
+          ) : (
+            <>
+              <Seg
+                id={`${uid}-mode`}
+                label="Pilih tindakan"
+                value={mode}
+                onChange={setMode}
+                options={[
+                  { v: "retur", label: "Retur sebagian barang" },
+                  { v: "batal", label: "Batalkan transaksi" },
+                ]}
+              />
+
+              {mode === "retur" ? (
+                <div className="grid gap-1.5">
+                  <div className="flex items-center justify-between text-[13px] font-bold text-muted-foreground">
+                    <span>Jumlah yang dikembalikan</span>
+                    <button type="button" className={LINK_BTN} onClick={() => setQty(all ? {} : Object.fromEntries(s.lines.map((l) => [l.pid, l.qty])))}>
+                      {all ? "Kosongkan" : "Pilih semua"}
+                    </button>
+                  </div>
+                  <ul className="hd-scroll -mx-1 grid max-h-[min(36vh,300px)] gap-1.5 overflow-y-auto px-1">
+                    {s.lines.map((l) => {
+                      const n = Math.min(l.qty, qty[l.pid] ?? 0);
+                      const set = (v: number) => setQty((q) => ({ ...q, [l.pid]: Math.min(l.qty, Math.max(0, v)) }));
+                      return (
+                        <li key={l.pid} className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-xl px-3 py-2 shadow-[inset_0_0_0_1px_var(--border)] ${n ? "bg-[var(--hd-soft)]" : ""}`}>
+                          <span className="min-w-0">
+                            <span className="block truncate text-sm font-bold">{l.name}</span>
+                            <span className="block text-xs text-[var(--hd-faint)]">
+                              dibeli {l.qty} × {rp(l.price)}
+                            </span>
+                          </span>
+                          <span className="flex items-center gap-1.5">
+                            <button type="button" onClick={() => set(n - 1)} disabled={n <= 0} aria-label={`Kurangi retur ${l.name}`} className="grid h-8 w-8 place-items-center rounded-[9px] bg-muted hover:bg-[var(--hd-hair-strong)] disabled:opacity-40">
+                              <Minus className="h-4 w-4" strokeWidth={2.2} aria-hidden="true" />
+                            </button>
+                            <input
+                              type="number"
+                              inputMode="numeric"
+                              min={0}
+                              max={l.qty}
+                              value={n}
+                              onChange={(e) => set(Math.floor(Number(e.target.value) || 0))}
+                              aria-label={`Jumlah retur ${l.name}`}
+                              className="hd-field hd-num !h-8 !w-12 !px-1 text-center font-extrabold"
+                            />
+                            <button type="button" onClick={() => set(n + 1)} disabled={n >= l.qty} aria-label={`Tambah retur ${l.name}`} className="grid h-8 w-8 place-items-center rounded-[9px] bg-muted hover:bg-[var(--hd-hair-strong)] disabled:opacity-40">
+                              <Plus className="h-4 w-4" strokeWidth={2.2} aria-hidden="true" />
+                            </button>
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ) : (
+                <p className="rounded-xl bg-muted px-3 py-2.5 text-[13.5px] text-muted-foreground">
+                  Seluruh transaksi dihapus dari omzet, laba, dan laporan. Pakai ini kalau kasir salah input atau pembeli batal beli. Riwayatnya tetap terlihat dengan tanda <b className="text-[var(--hd-rose)]">Dibatalkan</b>.
+                </p>
+              )}
+
+              <label className="flex cursor-pointer items-start gap-3 rounded-xl bg-muted p-3">
+                <input type="checkbox" checked={restock} onChange={(e) => setRestock(e.target.checked)} className="mt-0.5 h-[18px] w-[18px] flex-none accent-[var(--hd-a700)]" />
+                <span>
+                  <b className="block text-[14px] font-bold">Barang kembali ke stok</b>
+                  <span className={CARD_SUB}>Matikan kalau barangnya rusak atau dibuang.</span>
+                </span>
+              </label>
+              <label className={FIELD_LABEL}>
+                <span>
+                  Alasan <span className="font-medium text-[var(--hd-faint)]">(opsional)</span>
+                </span>
+                <input
+                  type="text"
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && submit()}
+                  maxLength={60}
+                  placeholder={mode === "batal" ? "mis. salah input, pembeli batal" : "mis. kemasan rusak, salah ambil"}
+                  autoComplete="off"
+                  className="hd-field"
+                />
+              </label>
+
+              <p className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-sm ${amount ? "bg-[var(--hd-rose-bg)]" : "bg-muted"}`}>
+                <span className="font-semibold text-muted-foreground">{owes ? "Hutang berkurang" : "Uang dikembalikan"}</span>
+                <b className="text-base font-extrabold">{rp(amount)}</b>
+              </p>
+            </>
+          )}
+
+          <div className="mt-1 flex flex-wrap justify-end gap-2.5">
+            <button type="button" onClick={onClose} className={BTN_GHOST}>
+              {s.voidedAt ? "Tutup" : "Tidak jadi"}
+            </button>
+            {!s.voidedAt && (
+              <button
+                type="button"
+                onClick={submit}
+                disabled={!can}
+                className={`${BTN} ${mode === "batal" ? "bg-[#b23333] text-white hover:bg-[#962828]" : "bg-[var(--hd-a700)] text-[var(--hd-on)] hover:bg-[var(--hd-a800)]"} disabled:cursor-not-allowed disabled:opacity-50`}
+              >
+                <Undo2 className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" />
+                {mode === "batal" ? "Batalkan transaksi" : backCount ? `Retur ${backCount} barang` : "Pilih barang"}
+              </button>
+            )}
+          </div>
+        </>
+      )}
+    </Modal>
+  );
+}
+
 /* ========================================================= DATA KEUANGAN */
 
 type ExpCat = "sewa" | "gaji" | "listrik" | "operasional";
@@ -2086,8 +2311,10 @@ const expOf = (c: ExpCat) => EXP_CATS.find((e) => e.v === c) ?? EXP_CATS[0]!;
 
 const CAT_COLOR: Record<Cat, string> = { makanan: "var(--hd-cat-2)", minuman: "var(--hd-cat-1)", sembako: "var(--hd-cat-4)", rumah: "var(--hd-cat-3)" };
 const METHOD_COLOR: Record<PayMethod, string> = { tunai: "var(--hd-cat-3)", qris: "var(--hd-cat-1)", transfer: "var(--hd-cat-4)", hutang: "var(--hd-rose)" };
+/** Transaksi yang masih berlaku (tidak dibatalkan). */
+const isLive = (s: Sale) => !s.voidedAt;
 /** Transaksi hutang yang belum dibayar. */
-const isUnpaid = (s: Sale) => s.method === "hutang" && !!s.debt && !s.debt.paidAt;
+const isUnpaid = (s: Sale) => isLive(s) && s.method === "hutang" && !!s.debt && !s.debt.paidAt;
 
 /** Rata-rata unit terjual per hari, dasar data riwayat contoh. */
 const DAILY_BASE: Record<string, number> = { p1: 14, p2: 1.2, p3: 3, p4: 2.5, p5: 2, p6: 22, p7: 8, p8: 12, p9: 4, p10: 2, p11: 3, p12: 6, p13: 1.2, p14: 1.5, p15: 3, p16: 2.5 };
@@ -2216,6 +2443,7 @@ function buildDays({ sales, products, history }: Pick<StoreData, "sales" | "prod
     last = Math.max(last, k);
   }
   for (const s of sales) {
+    if (!isLive(s)) continue;
     const k = dayIndex(s.at);
     sold.set(k, [...(sold.get(k) ?? []), s]);
     last = Math.max(last, k);
@@ -2245,7 +2473,7 @@ function DashboardView({ ctx, store, onAddExpense, onDebts }: { ctx: Ctx; store:
   /* hutang pelanggan yang belum dibayar, dikelompokkan per nama */
   const unpaid = store.sales.filter(isUnpaid);
   const owedTotal = unpaid.reduce((a, s) => a + s.total, 0);
-  const paidCount = store.sales.filter((s) => s.debt?.paidAt).length;
+  const paidCount = store.sales.filter((s) => isLive(s) && s.debt?.paidAt).length;
   const byName = [...unpaid.reduce((m, s) => {
     const k = s.debt!.name.toLowerCase();
     const r = m.get(k) ?? { name: s.debt!.name, n: 0, total: 0, since: s.at };
@@ -2945,7 +3173,7 @@ function LineChart({ data, fmtAxis, fmtVal, label }: { data: Series; fmtAxis: (v
   );
 }
 
-function ReportsView({ ctx, store }: { ctx: Ctx; store: StoreData }) {
+function ReportsView({ ctx, store, onFix }: { ctx: Ctx; store: StoreData; onFix: (id: string) => void }) {
   const uid = useId();
   const [range, setRange] = useState<Range>("30");
   const [src, setSrc] = useState(0);
@@ -3191,7 +3419,7 @@ function ReportsView({ ctx, store }: { ctx: Ctx; store: StoreData }) {
           </ol>
         </motion.article>
 
-        <HistoryCard sales={store.sales} days={n} />
+        <HistoryCard sales={store.sales} days={n} onFix={onFix} />
       </div>
     </>
   );
@@ -3201,7 +3429,7 @@ const fmtStamp = new Intl.DateTimeFormat("id-ID", { weekday: "short", day: "nume
 const HISTORY_PAGE = 10;
 
 /** Riwayat belanja: setiap transaksi kasir, dibedakan dengan kode waktunya. */
-function HistoryCard({ sales, days }: { sales: Sale[]; days: number }) {
+function HistoryCard({ sales, days, onFix }: { sales: Sale[]; days: number; onFix: (id: string) => void }) {
   const uid = useId();
   const [q, setQ] = useState("");
   const [open, setOpen] = useState<string | null>(null);
@@ -3212,7 +3440,7 @@ function HistoryCard({ sales, days }: { sales: Sale[]; days: number }) {
   const shown = inRange
     .filter((s) => !needle || s.code.includes(needle) || s.lines.some((l) => l.name.toLowerCase().includes(needle)) || !!s.debt?.name.toLowerCase().includes(needle))
     .sort((a, b) => b.at.getTime() - a.at.getTime());
-  const sum = shown.reduce((a, s) => a + s.total, 0);
+  const sum = shown.filter(isLive).reduce((a, s) => a + s.total, 0);
 
   return (
     <motion.article {...land(8)} className="hd-card" style={{ gridArea: "hx" }} aria-labelledby={`${uid}-hx`}>
@@ -3272,20 +3500,23 @@ function HistoryCard({ sales, days }: { sales: Sale[]; days: number }) {
                 aria-controls={`${uid}-d-${s.id}`}
                 className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 rounded-lg py-3 text-left transition-colors hover:bg-muted/50 lg:grid-cols-[150px_minmax(0,1.1fr)_minmax(0,2fr)_110px_120px_24px]"
               >
-                <span className="font-mono text-[15px] font-extrabold tracking-[0.03em]">{s.code}</span>
-                <span className="text-right text-[15px] font-extrabold lg:hidden">{rp(s.total)}</span>
+                <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <span className={`font-mono text-[15px] font-extrabold tracking-[0.03em] ${s.voidedAt ? "text-[var(--hd-faint)] line-through" : ""}`}>{s.code}</span>
+                  {s.voidedAt ? <Pill tone="rose">Dibatalkan</Pill> : s.returns?.length ? <Pill tone="amber">Ada retur</Pill> : null}
+                </span>
+                <span className={`text-right text-[15px] font-extrabold lg:hidden ${s.voidedAt ? "text-[var(--hd-faint)] line-through" : ""}`}>{rp(s.total)}</span>
                 <span className="text-[13px] text-muted-foreground lg:text-sm lg:text-foreground">
                   {fmtStamp.format(s.at)} · {fmtClock.format(s.at)}
                 </span>
                 <span className="col-span-2 truncate text-[13px] text-[var(--hd-faint)] lg:col-span-1 lg:text-sm lg:text-muted-foreground">
-                  {items} item · {s.lines.map((l) => `${l.name} ×${l.qty}`).join(", ")}
+                  {s.lines.length ? `${items} item · ${s.lines.map((l) => `${l.name} ×${l.qty}`).join(", ")}` : `Semua diretur · ${(s.returns ?? []).flatMap((r) => r.lines).map((l) => `${l.name} ×${l.qty}`).join(", ")}`}
                 </span>
                 <span className="hidden items-center gap-1.5 text-sm font-semibold lg:inline-flex">
                   <M.icon className="h-4 w-4 text-muted-foreground" strokeWidth={1.8} aria-hidden="true" />
                   {M.label}
                   {s.debt && <span className={`h-2 w-2 rounded-full ${s.debt.paidAt ? "bg-[var(--hd-good)]" : "bg-[var(--hd-rose)]"}`} title={s.debt.paidAt ? "Lunas" : "Belum bayar"} />}
                 </span>
-                <span className="hidden text-right font-extrabold lg:block">{rp(s.total)}</span>
+                <span className={`hidden text-right font-extrabold lg:block ${s.voidedAt ? "text-[var(--hd-faint)] line-through" : ""}`}>{rp(s.total)}</span>
                 <ChevronDown className={`hidden h-[18px] w-[18px] text-muted-foreground transition-transform lg:block ${isOpen ? "rotate-180" : ""}`} strokeWidth={2} aria-hidden="true" />
               </button>
               <AnimatePresence initial={false}>
@@ -3328,6 +3559,26 @@ function HistoryCard({ sales, days }: { sales: Sale[]; days: number }) {
                           Total <b className="text-foreground">{rp(s.total)}</b>
                         </span>
                       </p>
+                      {s.returns?.map((r, k) => (
+                        <p key={k} className="mt-2 rounded-lg bg-[var(--hd-amber-bg)] px-2.5 py-2 text-[13px] text-muted-foreground">
+                          <b className="text-[var(--hd-amber)]">Retur {fmtStamp.format(r.at)}, {fmtClock.format(r.at)}:</b> {r.lines.map((l) => `${l.name} ×${l.qty}`).join(", ")} · <b className="text-foreground">−{rp(r.amount)}</b>
+                          {r.reason ? ` · ${r.reason}` : ""} · {r.restock ? "stok dikembalikan" : "tidak masuk stok"}
+                        </p>
+                      ))}
+                      {s.voidedAt && (
+                        <p className="mt-2 rounded-lg bg-[var(--hd-rose-bg)] px-2.5 py-2 text-[13px] text-muted-foreground">
+                          <b className="text-[var(--hd-rose)]">Dibatalkan {fmtStamp.format(s.voidedAt)}, {fmtClock.format(s.voidedAt)}</b>
+                          {s.voidReason ? ` · ${s.voidReason}` : ""}. Tidak dihitung di omzet dan laba.
+                        </p>
+                      )}
+                      {!s.voidedAt && (
+                        <div className="mt-2.5 flex justify-end">
+                          <button type="button" onClick={() => onFix(s.id)} className={`${BTN_GHOST} h-9 rounded-[9px] px-3 text-[13px]`}>
+                            <Undo2 className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+                            Batal / retur
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </motion.div>
                 )}
@@ -3538,6 +3789,16 @@ function parseBackup(text: string): { savedAt: Date; data: Snapshot } {
       ...(o.paidAt !== undefined && o.paidAt !== null ? { paidAt: date(o.paidAt, "tanggal lunas") } : {}),
     };
   };
+  const saleLines = (v: unknown): SaleLine[] =>
+    list(v, "isi transaksi").map((l) => ({
+      pid: str(l.pid, "isi transaksi"),
+      name: str(l.name, "isi transaksi"),
+      qty: num(l.qty, "isi transaksi"),
+      price: num(l.price, "isi transaksi"),
+      cost: num(l.cost, "isi transaksi"),
+      /* transaksi lama belum menyimpan kategori */
+      ...(l.cat === undefined ? {} : { cat: oneOf(l.cat, cats, "kategori transaksi") }),
+    }));
   const al = obj(d.alerts, "pengaturan stok");
   return {
     savedAt: date(root.savedAt, "tanggal simpan"),
@@ -3559,19 +3820,31 @@ function parseBackup(text: string): { savedAt: Date; data: Snapshot } {
       )),
       sales: uniq(
         list(d.sales, "transaksi").map((s) => {
-          const lines = list(s.lines, "isi transaksi").map((l) => ({
-            pid: str(l.pid, "isi transaksi"),
-            name: str(l.name, "isi transaksi"),
-            qty: num(l.qty, "isi transaksi"),
-            price: num(l.price, "isi transaksi"),
-            cost: num(l.cost, "isi transaksi"),
-            /* transaksi lama belum menyimpan kategori */
-            ...(l.cat === undefined ? {} : { cat: oneOf(l.cat, cats, "kategori transaksi") }),
-          }));
+          const lines = saleLines(s.lines);
           const method = oneOf(s.method, methods, "metode bayar");
           const debt = debtOf(s.debt);
           if (method === "hutang" && !debt) bad("nama penghutang");
-          return { id: str(s.id, "transaksi"), no: num(s.no, "transaksi"), code: str(s.code, "kode transaksi"), at: date(s.at, "waktu transaksi"), lines, total: totalOf(lines), method, ...(method === "hutang" ? { debt } : {}) };
+          /* batal & retur: file lama belum punya, jadi boleh kosong */
+          const returns =
+            s.returns === undefined
+              ? undefined
+              : list(s.returns, "data retur").map((r) => {
+                  const rl = saleLines(r.lines);
+                  return { at: date(r.at, "tanggal retur"), lines: rl, amount: totalOf(rl), restock: bool(r.restock, "data retur"), ...(typeof r.reason === "string" && r.reason.trim() ? { reason: r.reason } : {}) };
+                });
+          return {
+            id: str(s.id, "transaksi"),
+            no: num(s.no, "transaksi"),
+            code: str(s.code, "kode transaksi"),
+            at: date(s.at, "waktu transaksi"),
+            lines,
+            total: totalOf(lines),
+            method,
+            ...(method === "hutang" ? { debt } : {}),
+            ...(s.voidedAt === undefined || s.voidedAt === null ? {} : { voidedAt: date(s.voidedAt, "tanggal batal") }),
+            ...(typeof s.voidReason === "string" && s.voidReason.trim() ? { voidReason: s.voidReason } : {}),
+            ...(returns?.length ? { returns } : {}),
+          };
         }),
         "transaksi",
       ),
@@ -4404,6 +4677,53 @@ export default function SmartStore({
     setSales((ss) => ss.map((x) => (x.id === id && x.debt ? { ...x, debt: paid ? { ...x.debt, paidAt: new Date() } : { name: x.debt.name, ...(x.debt.note ? { note: x.debt.note } : {}) } } : x)));
     toast(paid ? `Hutang ${s.debt.name} ${rp(s.total)} lunas` : `Hutang ${s.debt.name} ${rp(s.total)} dikembalikan ke belum bayar`);
   };
+  /* Batal & retur transaksi. Stok dikembalikan (kalau dipilih), omzet & laba ikut berkurang karena dihitung dari isi transaksi. */
+  const [fixId, setFixId] = useState<string | null>(null);
+  const fixSale = sales.find((s) => s.id === fixId) ?? null;
+  const closeFix = useCallback(() => setFixId(null), []);
+  const giveBack = (lines: SaleLine[]) =>
+    setProducts((ps) =>
+      ps.map((p) => {
+        const q = lines.filter((l) => l.pid === p.id).reduce((a, l) => a + l.qty, 0);
+        return q ? { ...p, stock: p.stock + q } : p;
+      }),
+    );
+  /** Kalimat soal uangnya: tunai/QRIS/transfer dikembalikan, hutang yang belum dibayar cukup dikurangi. */
+  const refundNote = (s: Sale, amount: number) => (isUnpaid(s) ? `hutang ${s.debt!.name} berkurang ${rp(amount)}` : `kembalikan ${rp(amount)} ke pembeli`);
+  const voidSale = (id: string, restock: boolean, reason: string) => {
+    const s = sales.find((x) => x.id === id);
+    if (!s || s.voidedAt) return;
+    setSales((ss) => ss.map((x) => (x.id === id ? { ...x, voidedAt: new Date(), ...(reason ? { voidReason: reason } : {}) } : x)));
+    if (restock) giveBack(s.lines);
+    setFixId(null);
+    toast(`Transaksi ${s.code} dibatalkan · ${refundNote(s, s.total)}${restock ? " · stok dikembalikan" : ""}`);
+  };
+  const returnSale = (id: string, qty: Record<string, number>, restock: boolean, reason: string) => {
+    const s = sales.find((x) => x.id === id);
+    if (!s || s.voidedAt) return;
+    const back = s.lines.map((l) => ({ ...l, qty: Math.min(l.qty, Math.max(0, Math.floor(qty[l.pid] ?? 0))) })).filter((l) => l.qty > 0);
+    if (!back.length) return;
+    const left = s.lines.map((l) => ({ ...l, qty: l.qty - (back.find((b) => b.pid === l.pid)?.qty ?? 0) })).filter((l) => l.qty > 0);
+    const ret: SaleReturn = { at: new Date(), lines: back, amount: totalOf(back), restock, ...(reason ? { reason } : {}) };
+    const note = refundNote(s, ret.amount);
+    setSales((ss) =>
+      ss.map((x) =>
+        x.id === id
+          ? {
+              ...x,
+              lines: left,
+              total: totalOf(left),
+              returns: [...(x.returns ?? []), ret],
+              /* semua barang dikembalikan: transaksinya dianggap batal */
+              ...(left.length ? {} : { voidedAt: ret.at, voidReason: reason || "Semua barang diretur" }),
+            }
+          : x,
+      ),
+    );
+    if (restock) giveBack(back);
+    setFixId(null);
+    toast(`Retur ${s.code}: ${back.map((l) => `${l.name} ×${l.qty}`).join(", ")} · ${note}${restock ? " · stok dikembalikan" : ""}`);
+  };
   const closeProdDialog = useCallback(() => setProdDialog({ open: false, product: null }), []);
   const closeRestock = useCallback(() => setRestockFor(null), []);
 
@@ -4626,7 +4946,7 @@ export default function SmartStore({
                   <LiveClock />
                 </span>
                 <span className="mr-1.5 hidden rounded-[10px] bg-muted px-3 py-1.5 text-right leading-tight xl:block">
-                  <span className="block text-[15px] font-extrabold">{sales.filter(isToday).length}</span>
+                  <span className="block text-[15px] font-extrabold">{sales.filter((s) => isLive(s) && isToday(s)).length}</span>
                   <span className="block text-[11px] font-semibold text-muted-foreground">transaksi hari ini</span>
                 </span>
                 <button type="button" className={`${ICON_BTN} hidden sm:grid`} onClick={toggleFs} aria-label={isFs ? "Keluar layar penuh" : "Layar penuh"} title={isFs ? "Keluar layar penuh" : "Layar penuh"}>
@@ -4812,7 +5132,7 @@ export default function SmartStore({
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0, y: 10, transition: { duration: 0.16, ease: "easeIn" } }}
               >
-                {view === "kasir" && <KasirView ctx={ctx} products={products} sales={sales} cart={cart} setCart={setCart} onCheckout={checkout} onPos={enterPos} />}
+                {view === "kasir" && <KasirView ctx={ctx} products={products} sales={sales} cart={cart} setCart={setCart} onCheckout={checkout} onFix={setFixId} onPos={enterPos} />}
                 {view === "stok" && (
                   <StokView
                     ctx={ctx}
@@ -4825,7 +5145,7 @@ export default function SmartStore({
                   />
                 )}
                 {view === "home" && <DashboardView ctx={ctx} store={store} onAddExpense={openExpense} onDebts={() => setDebtOpen(true)} />}
-                {view === "reports" && <ReportsView ctx={ctx} store={store} />}
+                {view === "reports" && <ReportsView ctx={ctx} store={store} onFix={setFixId} />}
                 {view === "settings" && (
                   <SettingsView
                     uid={uid}
@@ -4856,6 +5176,7 @@ export default function SmartStore({
         <ProductDialog open={prodDialog.open} product={prodDialog.product} products={products} defaultMin={alerts.defaultMin} onClose={closeProdDialog} onSave={saveProduct} onDelete={deleteProduct} />
         <RestockDialog product={restockFor} onClose={closeRestock} onSave={restock} />
         <DebtDialog open={debtOpen} sales={sales} onClose={closeDebts} onPaid={setDebtPaid} />
+        <FixDialog sale={fixSale} onClose={closeFix} onVoid={voidSale} onReturn={returnSale} />
 
         <div className="pointer-events-none fixed inset-x-0 bottom-[150px] z-[60] flex justify-center px-4 lg:bottom-6" aria-live="polite">
           <AnimatePresence>
