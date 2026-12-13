@@ -1364,8 +1364,6 @@ const LEVEL_PILL: Record<StockLevel, { tone: "good" | "amber" | "rose"; label: s
 };
 const LEVEL_RANK: Record<StockLevel, number> = { habis: 0, menipis: 1, aman: 2 };
 const catLabel = (c: Cat) => CATS.find((x) => x.v === c)?.label ?? c;
-/** Saran jumlah pesan: isi kembali sampai dua kali stok minimum. */
-const suggestOrder = (p: Product) => Math.max(p.min * 2 - p.stock, p.min, 1);
 const marginPct = (price: number, cost: number) => (price > 0 ? Math.round(((price - cost) / price) * 100) : 0);
 
 function Switch({ on, label, onChange }: { on: boolean; label: string; onChange: (on: boolean) => void }) {
@@ -1395,9 +1393,12 @@ function StokView({
   onAdd,
   onEdit,
   onRestock,
+  restock,
 }: {
   ctx: Ctx;
   products: Product[];
+  /** Saran restock bersama (sama dengan Dashboard). */
+  restock: RestockPlan[];
   alerts: StockAlerts;
   onAlerts: (a: StockAlerts) => void;
   onAdd: () => void;
@@ -1414,7 +1415,6 @@ function StokView({
   const value = products.reduce((a, p) => a + p.stock * p.cost, 0);
   const warnOut = alerts.out ? out.length : 0;
   const warnLow = alerts.low ? low.length : 0;
-  const need = [...(alerts.out ? out : []), ...(alerts.low ? low : [])];
 
   const shown = products
     .filter((p) => (filter === "all" || levelOf(p) === filter) && (cat === "all" || p.cat === cat) && (!q || matchRank(p, q) >= 0))
@@ -1635,20 +1635,22 @@ function StokView({
                 <h2 id={`${uid}-need`} className={CARD_TITLE}>
                   Perlu restock
                 </h2>
-                <span className={CARD_SUB}>Saran pesan: isi sampai 2× stok minimum.</span>
+                <span className={CARD_SUB}>Stok ≤ minimum atau habis dalam 3 hari. Pesan untuk 14 hari penjualan, minimal 2× stok minimum.</span>
               </div>
-              <Pill tone={need.length ? (warnOut ? "rose" : "amber") : "good"}>{need.length ? `${need.length} barang` : "Aman"}</Pill>
+              <Pill tone={restock.length ? (restock.some((r) => r.p.stock <= 0) ? "rose" : "amber") : "good"}>{restock.length ? `${restock.length} barang` : "Aman"}</Pill>
             </div>
             <ul className="mt-3 grid gap-2">
-              {need.map((p) => (
-                <li key={p.id} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 rounded-xl bg-muted py-2 pl-2.5 pr-1.5">
+              {restock.map(({ p, avg, order, ...r }) => (
+                <li key={p.id} className="grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-2.5 rounded-xl bg-muted py-2 pl-2.5 pr-1.5">
                   <CoMark co={productMark(p)} size={28} />
                   <span className="min-w-0">
                     <span className="block truncate text-[13.5px] font-bold">{p.name}</span>
                     <span className="block truncate text-xs text-muted-foreground">
-                      {p.stock === 0 ? "Habis" : `Sisa ${p.stock}`} · min {p.min} · pesan {suggestOrder(p)} {p.unit}
+                      {p.stock === 0 ? "Habis" : `Sisa ${p.stock}`} · min {p.min}
+                      {avg > 0 ? ` · laku ±${fmtPerDay(avg)}/hari` : ""} · pesan {order} {p.unit}
                     </span>
                   </span>
+                  <RestockLeft r={{ p, avg, order, ...r }} />
                   <button
                     type="button"
                     onClick={() => onRestock(p)}
@@ -1659,9 +1661,7 @@ function StokView({
                   </button>
                 </li>
               ))}
-              {need.length === 0 && (
-                <li className="text-[13.5px] text-[var(--hd-faint)]">{alerts.low || alerts.out ? "Semua stok di atas minimum." : "Peringatan stok sedang dimatikan."}</li>
-              )}
+              {restock.length === 0 && <li className="text-[13.5px] text-[var(--hd-faint)]">Semua stok di atas minimum dan cukup untuk 3 hari ke depan.</li>}
             </ul>
           </motion.article>
         </div>
@@ -1897,16 +1897,28 @@ function ProductDialog({
   );
 }
 
-function RestockDialog({ product, onClose, onSave }: { product: Product | null; onClose: () => void; onSave: (qty: number) => void }) {
+function RestockDialog({
+  product,
+  suggest,
+  onClose,
+  onSave,
+}: {
+  product: Product | null;
+  /** Saran jumlah pesan dari rumus restock bersama. */
+  suggest: number;
+  onClose: () => void;
+  onSave: (qty: number) => void;
+}) {
   const inRef = useRef<HTMLInputElement>(null);
   const [qty, setQty] = useState("");
   useEffect(() => {
-    if (product) setQty(String(suggestOrder(product)));
+    if (product) setQty(String(suggest));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- isi saran hanya saat dialog dibuka untuk barang ini
   }, [product]);
   const n = Math.max(0, Math.floor(Number(qty) || 0));
   const after = product ? { ...product, stock: product.stock + n } : null;
   const lv = after ? levelOf(after) : "aman";
-  const quick = product ? [...new Set([product.min, suggestOrder(product), product.min * 4].filter((v) => v > 0))] : [];
+  const quick = product ? [...new Set([product.min, suggest, product.min * 4].filter((v) => v > 0))].sort((a, b) => a - b) : [];
 
   return (
     <Modal open={!!product} onClose={onClose} title="Stok masuk" focusRef={inRef}>
@@ -1933,8 +1945,15 @@ function RestockDialog({ product, onClose, onSave }: { product: Product | null; 
           </label>
           <div className="flex flex-wrap gap-1.5">
             {quick.map((v) => (
-              <button key={v} type="button" onClick={() => setQty(String(v))} className="h-9 rounded-[9px] bg-muted px-3 text-[12.5px] font-bold hover:bg-[var(--hd-hair-strong)]">
+              <button
+                key={v}
+                type="button"
+                onClick={() => setQty(String(v))}
+                aria-label={v === suggest ? `Tambah ${v}, saran pesan` : `Tambah ${v}`}
+                className={`h-9 rounded-[9px] px-3 text-[12.5px] font-bold ${v === suggest ? "bg-[var(--hd-a700)] text-[var(--hd-on)] hover:bg-[var(--hd-a800)]" : "bg-muted hover:bg-[var(--hd-hair-strong)]"}`}
+              >
                 +{v}
+                {v === suggest ? " · saran" : ""}
               </button>
             ))}
           </div>
@@ -2462,9 +2481,71 @@ function useDays({ sales, products, history }: StoreData) {
   return useMemo(() => buildDays({ sales, products, history }), [sales, products, history, today]);
 }
 
+/* ============================================================ SARAN RESTOCK */
+
+/** Rata-rata penjualan dihitung dari 14 hari terakhir, dan pesanan mengisi stok untuk 14 hari. */
+const RESTOCK_DAYS = 14;
+/** Barang yang diperkirakan habis dalam 3 hari ikut disarankan, walaupun stoknya masih di atas minimum. */
+const RESTOCK_WARN_DAYS = 3;
+
+interface RestockPlan {
+  p: Product;
+  /** Rata-rata terjual per hari. */
+  avg: number;
+  /** Perkiraan sisa hari sampai stok habis (Infinity kalau belum ada penjualan). */
+  left: number;
+  /** Saran jumlah pesan. */
+  order: number;
+}
+
+/**
+ * Satu rumus saran restock untuk halaman Stok, Dashboard, dan dialog Stok masuk:
+ * isi stok sampai cukup untuk 14 hari penjualan, minimal 2× stok minimum.
+ */
+function restockOf(p: Product, units: Record<string, number>): RestockPlan {
+  const avg = (units[p.id] ?? 0) / RESTOCK_DAYS;
+  const left = p.stock <= 0 ? 0 : avg > 0 ? p.stock / avg : Infinity;
+  const target = Math.max(p.min * 2, Math.ceil(avg * RESTOCK_DAYS));
+  return { p, avg, left, order: Math.max(1, target - p.stock) };
+}
+
+/** Jumlah terjual per barang selama 14 hari terakhir. */
+const soldRecent = (days: DayStat[]) => sumRange(days, 0, RESTOCK_DAYS - 1).units;
+
+/** Barang yang perlu restock: stok di bawah/sama dengan minimum, atau habis dalam 3 hari. Paling mendesak di atas. */
+function restockList(products: Product[], days: DayStat[]): RestockPlan[] {
+  const units = soldRecent(days);
+  return products
+    .map((p) => restockOf(p, units))
+    .filter((r) => r.p.stock <= r.p.min || r.left <= RESTOCK_WARN_DAYS)
+    .sort((a, b) => a.left - b.left || LEVEL_RANK[levelOf(a.p)] - LEVEL_RANK[levelOf(b.p)]);
+}
+
+/** Label sisa hari, sama di Stok dan Dashboard. */
+function RestockLeft({ r }: { r: RestockPlan }) {
+  if (r.p.stock <= 0) return <Pill tone="rose">Habis</Pill>;
+  if (r.left === Infinity) return <Pill tone="amber">Menipis</Pill>;
+  return <Pill tone={r.left < 3 ? "rose" : "amber"}>±{Math.max(1, Math.floor(r.left))} hari</Pill>;
+}
+
+const fmtPerDay = (v: number) => v.toLocaleString("id-ID", { maximumFractionDigits: 1 });
+
 /* ============================================================ DASHBOARD */
 
-function DashboardView({ ctx, store, onAddExpense, onDebts }: { ctx: Ctx; store: StoreData; onAddExpense: () => void; onDebts: () => void }) {
+function DashboardView({
+  ctx,
+  store,
+  restockAll,
+  onAddExpense,
+  onDebts,
+}: {
+  ctx: Ctx;
+  store: StoreData;
+  /** Saran restock bersama (sama dengan halaman Stok). */
+  restockAll: RestockPlan[];
+  onAddExpense: () => void;
+  onDebts: () => void;
+}) {
   const uid = useId();
   const reduce = useReducedMotion();
   const { products, expenses, target } = store;
@@ -2544,16 +2625,8 @@ function DashboardView({ ctx, store, onAddExpense, onDebts }: { ctx: Ctx; store:
     .slice(0, 5);
   const topMax = Math.max(...top.map((t) => t.q * t.p.price), 1);
 
-  /* saran restock: perkiraan stok habis dari rata-rata 14 hari */
-  const last14 = sumRange(days, 0, 13);
-  const restock = products
-    .map((p) => {
-      const avg = (last14.units[p.id] ?? 0) / 14;
-      return { p, avg, left: avg ? p.stock / avg : Infinity, order: Math.max(1, Math.ceil(avg * 14 - p.stock)) };
-    })
-    .filter((r) => r.left <= 7)
-    .sort((a, b) => a.left - b.left)
-    .slice(0, 5);
+  /* saran restock: rumus bersama dengan halaman Stok, tampilkan 5 paling mendesak */
+  const restock = restockAll.slice(0, 5);
 
   /* insight otomatis */
   const dowSum = Array<number>(7).fill(0);
@@ -2942,25 +3015,33 @@ function DashboardView({ ctx, store, onAddExpense, onDebts }: { ctx: Ctx; store:
               <h2 id={`${uid}-rst`} className={CARD_TITLE}>
                 Saran restock
               </h2>
-              <p className={CARD_SUB}>Perkiraan habis dari rata-rata penjualan 14 hari</p>
+              <p className={CARD_SUB}>Stok ≤ minimum atau habis dalam 3 hari · pesan untuk 14 hari</p>
             </div>
-            <Pill tone={restock.length ? "amber" : "good"}>{restock.length ? `${restock.length} produk` : "Aman"}</Pill>
+            <Pill tone={restockAll.length ? (restockAll.some((r) => r.p.stock <= 0) ? "rose" : "amber") : "good"}>
+              {restockAll.length ? `${restockAll.length} produk` : "Aman"}
+            </Pill>
           </div>
           <ul className="mt-3.5 grid gap-2">
-            {restock.map(({ p, avg, left, order }) => (
-              <li key={p.id} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 rounded-xl bg-muted px-2.5 py-2">
-                <CoMark co={productMark(p)} size={28} />
+            {restock.map((r) => (
+              <li key={r.p.id} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 rounded-xl bg-muted px-2.5 py-2">
+                <CoMark co={productMark(r.p)} size={28} />
                 <span className="min-w-0">
-                  <span className="block truncate text-[13.5px] font-bold">{p.name}</span>
+                  <span className="block truncate text-[13.5px] font-bold">{r.p.name}</span>
                   <span className="block truncate text-xs text-muted-foreground">
-                    Stok {p.stock} · laku ±{avg.toLocaleString("id-ID", { maximumFractionDigits: 1 })}/hari · pesan {order} {p.unit}
+                    Stok {r.p.stock}
+                    {r.avg > 0 ? ` · laku ±${fmtPerDay(r.avg)}/hari` : ""} · pesan {r.order} {r.p.unit}
                   </span>
                 </span>
-                {p.stock === 0 ? <Pill tone="rose">Habis</Pill> : <Pill tone={left < 3 ? "rose" : "amber"}>±{Math.max(1, Math.floor(left))} hari</Pill>}
+                <RestockLeft r={r} />
               </li>
             ))}
-            {restock.length === 0 && <li className="text-[13.5px] text-[var(--hd-faint)]">{last14.trx ? "Semua stok cukup untuk seminggu ke depan." : "Saran muncul setelah ada penjualan."}</li>}
+            {restock.length === 0 && <li className="text-[13.5px] text-[var(--hd-faint)]">Semua stok di atas minimum dan cukup untuk 3 hari ke depan.</li>}
           </ul>
+          {restockAll.length > restock.length && (
+            <button type="button" onClick={() => ctx.go("stok")} className="mt-2.5 self-start text-[13px] font-bold text-muted-foreground hover:text-foreground">
+              Lihat {restockAll.length - restock.length} lainnya di Stok →
+            </button>
+          )}
         </motion.article>
       </div>
     </>
@@ -4824,6 +4905,10 @@ export default function SmartStore({
   /* Di luar kasir & stok, Enter di kolom cari membuka kasir dengan kata kunci itu. */
   const searchJumps = view !== "kasir" && view !== "stok";
   const store: StoreData = { products, sales, history, expenses, target: goal * 1_000_000 };
+  /* satu daftar saran restock untuk Stok, Dashboard, dan dialog Stok masuk */
+  const days = useDays(store);
+  const restockAll = useMemo(() => restockList(products, days), [products, days]);
+  const restockSuggest = restockFor ? restockOf(restockFor, soldRecent(days)).order : 0;
   const saveFile = () => toast(`Disimpan ke ${downloadBackup(snap)}`);
   const importFile = (d: Snapshot) => {
     applyData(d);
@@ -5142,9 +5227,10 @@ export default function SmartStore({
                     onAdd={() => setProdDialog({ open: true, product: null })}
                     onEdit={(p) => setProdDialog({ open: true, product: p })}
                     onRestock={setRestockFor}
+                    restock={restockAll}
                   />
                 )}
-                {view === "home" && <DashboardView ctx={ctx} store={store} onAddExpense={openExpense} onDebts={() => setDebtOpen(true)} />}
+                {view === "home" && <DashboardView ctx={ctx} store={store} restockAll={restockAll} onAddExpense={openExpense} onDebts={() => setDebtOpen(true)} />}
                 {view === "reports" && <ReportsView ctx={ctx} store={store} onFix={setFixId} />}
                 {view === "settings" && (
                   <SettingsView
@@ -5174,7 +5260,7 @@ export default function SmartStore({
 
         <ExpenseDialog open={expDialog} onClose={closeExpense} onSave={saveExpense} />
         <ProductDialog open={prodDialog.open} product={prodDialog.product} products={products} defaultMin={alerts.defaultMin} onClose={closeProdDialog} onSave={saveProduct} onDelete={deleteProduct} />
-        <RestockDialog product={restockFor} onClose={closeRestock} onSave={restock} />
+        <RestockDialog product={restockFor} suggest={restockSuggest} onClose={closeRestock} onSave={restock} />
         <DebtDialog open={debtOpen} sales={sales} onClose={closeDebts} onPaid={setDebtPaid} />
         <FixDialog sale={fixSale} onClose={closeFix} onVoid={voidSale} onReturn={returnSale} />
 
