@@ -18,6 +18,7 @@ import {
   type RefObject,
   type SetStateAction,
 } from "react";
+import { readTable, type Table } from "../../lib/read-table";
 import { AnimatePresence, MotionConfig, animate, motion, useMotionValue, useReducedMotion, useSpring } from "motion/react";
 import {
   ArrowLeftRight,
@@ -25,6 +26,7 @@ import {
   Banknote,
   Bell,
   Download,
+  FileSpreadsheet,
   ChartLine,
   ChevronDown,
   ChevronLeft,
@@ -4377,6 +4379,412 @@ function StatsCard({ uid, store }: { uid: string; store: StoreData }) {
   );
 }
 
+/* ------------------------------------------------------ impor data barang */
+
+type ImportField = "code" | "name" | "cat" | "unit" | "price" | "cost" | "stock" | "min";
+/** Nama kolom yang dikenali (huruf kecil, tanpa spasi/tanda baca, tanpa isi kurung seperti "(Rp)"). */
+const IMPORT_FIELDS: { f: ImportField; label: string; keys: string[] }[] = [
+  { f: "code", label: "Kode", keys: ["kode", "kodebarang", "kodeproduk", "kodeitem", "barcode", "sku", "plu", "code", "itemcode"] },
+  { f: "name", label: "Nama barang", keys: ["nama", "namabarang", "namaproduk", "namaitem", "produk", "barang", "item", "name", "product", "productname", "itemname"] },
+  { f: "cat", label: "Kategori", keys: ["kategori", "kategoribarang", "category", "jenis", "golongan", "kelompok"] },
+  { f: "unit", label: "Satuan", keys: ["satuan", "unit", "uom"] },
+  { f: "price", label: "Harga jual", keys: ["hargajual", "harga", "jual", "hargaecer", "hargasatuan", "price", "sellingprice"] },
+  { f: "cost", label: "Harga modal", keys: ["hargamodal", "modal", "hargabeli", "beli", "hpp", "hargapokok", "hargadasar", "cost", "costprice"] },
+  { f: "stock", label: "Stok", keys: ["stok", "stock", "stokakhir", "jumlahstok", "qty", "jumlah", "persediaan", "sisa", "sisastok", "quantity"] },
+  { f: "min", label: "Stok minimum", keys: ["stokminimum", "stokminimal", "stokmin", "minstok", "minimum", "minimal", "min", "batasstok", "reorder", "minstock"] },
+];
+const headKey = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/\(.*?\)/g, "")
+    .replace(/[^a-z0-9]/g, "");
+
+interface ImportHeader {
+  /** Indeks baris judul kolom. */
+  at: number;
+  cols: Partial<Record<ImportField, number>>;
+  ignored: string[];
+}
+
+/** Baris judul: baris pertama (dari 15 teratas) yang punya kolom nama atau kode, plus minimal satu kolom lain. */
+function findHeader(rows: string[][]): ImportHeader | null {
+  for (let at = 0; at < Math.min(rows.length, 15); at++) {
+    const cols: Partial<Record<ImportField, number>> = {};
+    const ignored: string[] = [];
+    rows[at].forEach((h, i) => {
+      const k = headKey(h);
+      if (!k) return;
+      const hit = IMPORT_FIELDS.find((x) => x.keys.includes(k) && cols[x.f] === undefined);
+      if (hit) cols[hit.f] = i;
+      else ignored.push(h);
+    });
+    if ((cols.name !== undefined || cols.code !== undefined) && Object.keys(cols).length >= 2) return { at, cols, ignored };
+  }
+  return null;
+}
+
+/** "Rp 3.500", "3,500", "17500", "2.5" → angka; kosong → null; tidak terbaca → NaN. */
+function parseNum(s: string): number | null {
+  let t = s.replace(/rp\.?/gi, "").replace(/\s/g, "");
+  if (!t || t === "-") return null;
+  if (!/^-?[\d.,]+$/.test(t)) return NaN;
+  const dot = t.lastIndexOf(".");
+  const comma = t.lastIndexOf(",");
+  if (dot >= 0 && comma >= 0) {
+    const dec = dot > comma ? "." : ",";
+    t = t
+      .split(dec === "." ? "," : ".")
+      .join("")
+      .replace(dec, ".");
+  } else if (dot >= 0 || comma >= 0) {
+    const parts = t.split(dot >= 0 ? "." : ",");
+    /* 3.500 / 1.250.000 = ribuan; 2.5 / 0,75 = desimal */
+    const thousands = parts.length > 2 || (parts[parts.length - 1].length === 3 && parts[0].replace("-", "").length <= 3 && Number(parts[0]) !== 0);
+    t = thousands ? parts.join("") : parts.join(".");
+  }
+  const n = Number(t);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+const CAT_WORDS: [Cat, string[]][] = [
+  ["rumah", ["rumah", "household", "kebersihan", "toilet", "perlengkapan", "mandi", "cuci", "sabun"]],
+  ["minuman", ["minum", "drink", "beverage", "kopi", "teh", "susu", "jus"]],
+  ["sembako", ["sembako", "pokok", "dapur", "bumbu", "beras", "minyak", "gula", "telur", "grocery"]],
+  ["makanan", ["makan", "food", "snack", "camilan", "cemilan", "jajan", "roti", "mie", "kue", "biskuit"]],
+];
+function parseCat(s: string): Cat | null {
+  const k = headKey(s);
+  if (!k) return null;
+  for (const [c, words] of CAT_WORDS) if (words.some((w) => k.includes(w))) return c;
+  return null;
+}
+
+type ImportMode = "merge" | "replace";
+interface ImportPlan {
+  next: Product[];
+  added: number;
+  updated: number;
+  /** Barang yang cocok tapi isinya sama persis. */
+  same: number;
+  /** Barang lama yang hilang karena mode ganti semua. */
+  removed: number;
+  skipped: { line: number; reason: string }[];
+  /** Barang baru yang kategorinya kosong/tidak dikenali, jadi memakai kategori bawaan. */
+  guessedCat: number;
+  /** Barang baru tanpa harga modal. */
+  noCost: number;
+  /** Beberapa barang pertama dari file, untuk dicek sebelum impor. */
+  sample: Product[];
+}
+
+/**
+ * Cocokkan baris file dengan barang yang ada: kode sama dulu, lalu nama sama (huruf besar/kecil diabaikan).
+ * Yang cocok diperbarui (kolom kosong tidak mengubah apa pun), sisanya jadi barang baru.
+ */
+function buildPlan(rows: string[][], h: ImportHeader, products: Product[], mode: ImportMode, defCat: Cat, defaultMin: number): ImportPlan {
+  const cell = (r: string[], f: ImportField) => {
+    const i = h.cols[f];
+    return i === undefined ? "" : (r[i] ?? "").trim();
+  };
+  const byCode = new Map(products.map((p) => [p.code, p]));
+  const byName = new Map<string, Product>();
+  for (const p of products) if (!byName.has(p.name.toLowerCase())) byName.set(p.name.toLowerCase(), p);
+  const used = new Map<string, number>();
+  const codeLine = new Map<string, number>();
+  const patches = new Map<string, Product>();
+  const order: Product[] = [];
+  const skipped: ImportPlan["skipped"] = [];
+  let added = 0;
+  let guessedCat = 0;
+  let noCost = 0;
+  const stamp = Date.now();
+
+  for (let i = h.at + 1; i < rows.length; i++) {
+    const r = rows[i];
+    const line = i + 1;
+    if (r.every((c) => !c.trim())) continue;
+    const skip = (reason: string) => skipped.push({ line, reason });
+    const name = cell(r, "name").replace(/\s+/g, " ").slice(0, 80);
+    const rawCode = cell(r, "code");
+    const code = normCode(rawCode);
+    if (!name && !code) {
+      skip("nama dan kode kosong");
+      continue;
+    }
+    if (/^\d+([.,]\d+)?e\+?\d+$/i.test(code)) {
+      skip(`kode “${rawCode}” terpotong jadi angka oleh Excel; format kolom Kode sebagai Teks`);
+      continue;
+    }
+    if (code.length > 24) {
+      skip("kode lebih dari 24 karakter");
+      continue;
+    }
+    if (code && codeLine.has(code)) {
+      skip(`kode ${code} dobel dengan baris ${codeLine.get(code)}`);
+      continue;
+    }
+    const match = (code ? byCode.get(code) : undefined) ?? (name ? byName.get(name.toLowerCase()) : undefined);
+    const key = match?.id ?? `new:${code || name.toLowerCase()}`;
+    if (used.has(key)) {
+      skip(`barang yang sama dengan baris ${used.get(key)}`);
+      continue;
+    }
+
+    const nums: Partial<Record<"price" | "cost" | "stock" | "min", number | null>> = {};
+    let bad = "";
+    for (const f of ["price", "cost", "stock", "min"] as const) {
+      const raw = cell(r, f);
+      const n = parseNum(raw);
+      if (n !== null && (Number.isNaN(n) || n < 0 || (f === "price" && n === 0))) {
+        bad = `${IMPORT_FIELDS.find((x) => x.f === f)!.label.toLowerCase()} “${raw}” tidak terbaca`;
+        break;
+      }
+      nums[f] = n === null ? null : f === "stock" || f === "min" ? Math.floor(n) : Math.round(n);
+    }
+    if (bad) {
+      skip(bad);
+      continue;
+    }
+    if (!match && !name) {
+      skip(`kode ${code} belum ada di Stok dan namanya kosong`);
+      continue;
+    }
+    if (!match && !nums.price) {
+      skip("harga jual kosong");
+      continue;
+    }
+    used.set(key, line);
+    if (code) codeLine.set(code, line);
+    const cat = parseCat(cell(r, "cat"));
+    const unit = cell(r, "unit").slice(0, 16);
+
+    if (match) {
+      const p: Product = {
+        ...match,
+        ...(name ? { name } : {}),
+        ...(code ? { code } : {}),
+        ...(cat ? { cat } : {}),
+        ...(unit ? { unit } : {}),
+        ...(nums.price != null ? { price: nums.price } : {}),
+        ...(nums.cost != null ? { cost: nums.cost } : {}),
+        ...(nums.stock != null ? { stock: nums.stock } : {}),
+        ...(nums.min != null ? { min: nums.min } : {}),
+      };
+      patches.set(match.id, p);
+      order.push(p);
+    } else {
+      const price = nums.price!;
+      if (!cat) guessedCat++;
+      if (nums.cost == null) noCost++;
+      added++;
+      order.push({ id: `p${stamp}-${i}`, code, name, cat: cat ?? defCat, unit: unit || "pcs", price, cost: nums.cost ?? price, stock: nums.stock ?? 0, min: nums.min ?? defaultMin });
+    }
+  }
+
+  const next = mode === "replace" ? order : [...products.map((p) => patches.get(p.id) ?? p), ...order.filter((p) => !patches.has(p.id))];
+  /* barang baru tanpa kode: dibuatkan kode toko yang belum dipakai */
+  const taken = new Set(next.map((p) => p.code).filter(Boolean));
+  let n = 1;
+  for (const p of next) {
+    if (p.code) continue;
+    while (taken.has(storeCode(n))) n++;
+    p.code = storeCode(n);
+    taken.add(p.code);
+  }
+  let updated = 0;
+  for (const [id, p] of patches) {
+    const old = products.find((x) => x.id === id)!;
+    if ((Object.keys(p) as (keyof Product)[]).some((k) => p[k] !== old[k])) updated++;
+  }
+  return {
+    next,
+    added,
+    updated,
+    same: patches.size - updated,
+    removed: mode === "replace" ? products.length - patches.size : 0,
+    skipped,
+    guessedCat,
+    noCost,
+    sample: order.slice(0, 4),
+  };
+}
+
+const TSV_HEAD = ["Kode", "Nama barang", "Kategori", "Satuan", "Harga jual", "Harga modal", "Stok", "Stok minimum"];
+
+/** Daftar barang sekarang sebagai TSV: bisa diedit di Excel lalu dimuat lagi. Kosong: diisi dua contoh. */
+function downloadProductsTsv(products: Product[]): string {
+  const list = products.length ? products : SEED_PRODUCTS.slice(0, 2);
+  const clean = (v: string | number) => String(v).replace(/[\t\r\n]+/g, " ");
+  const lines = [TSV_HEAD, ...list.map((p) => [p.code, p.name, catLabel(p.cat), p.unit, p.price, p.cost, p.stock, p.min])].map((r) => r.map(clean).join("\t"));
+  const name = products.length ? `barang-smart-store-${new Date().toISOString().slice(0, 10)}.tsv` : "template-barang-smart-store.tsv";
+  /* BOM: supaya Excel membaca huruf seperti é dengan benar */
+  const url = URL.createObjectURL(new Blob(["﻿" + lines.join("\r\n") + "\r\n"], { type: "text/tab-separated-values;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return name;
+}
+
+interface GoodsFile {
+  name: string;
+  table: Table;
+  header: ImportHeader;
+}
+
+function ImportProductsDialog({
+  file,
+  products,
+  defaultMin,
+  onClose,
+  onApply,
+}: {
+  file: GoodsFile | null;
+  products: Product[];
+  defaultMin: number;
+  onClose: () => void;
+  onApply: (next: Product[], msg: string) => void;
+}) {
+  const uid = useId();
+  const [mode, setMode] = useState<ImportMode>("merge");
+  const [defCat, setDefCat] = useState<Cat>("sembako");
+  const [showSkips, setShowSkips] = useState(false);
+  useEffect(() => {
+    if (!file) return;
+    setMode("merge");
+    setShowSkips(false);
+  }, [file]);
+  const plan = useMemo(() => (file ? buildPlan(file.table.rows, file.header, products, mode, defCat, defaultMin) : null), [file, products, mode, defCat, defaultMin]);
+  const dataRows = file ? file.table.rows.slice(file.header.at + 1).filter((r) => r.some((c) => c.trim())).length : 0;
+  /* ganti semua: semua barang di file dihitung; tambah & perbarui: hanya yang berubah */
+  const count = !plan ? 0 : mode === "replace" ? plan.added + plan.updated + plan.same : plan.added + plan.updated;
+  const read = file ? IMPORT_FIELDS.filter((x) => file.header.cols[x.f] !== undefined) : [];
+  const tiles = plan
+    ? [
+        { label: "Barang baru", v: plan.added },
+        { label: "Diperbarui", v: plan.updated },
+        ...(plan.same ? [{ label: "Sudah sama", v: plan.same }] : []),
+        ...(mode === "replace" ? [{ label: "Dihapus", v: plan.removed, warn: plan.removed > 0 }] : []),
+        { label: "Dilewati", v: plan.skipped.length, warn: plan.skipped.length > 0 },
+      ]
+    : [];
+
+  return (
+    <Modal open={!!file} onClose={onClose} title="Muat data barang">
+      {file && plan && (
+        <>
+          <p className="text-muted-foreground">
+            <b className="break-all font-bold text-foreground">{file.name}</b> ({file.table.source}), {dataRows} baris barang.
+          </p>
+          <div className="grid gap-1.5">
+            <p className="text-[13px] font-bold text-muted-foreground">Kolom terbaca</p>
+            <div className="flex flex-wrap gap-1.5">
+              {read.map((x) => (
+                <span key={x.f} className="rounded-full bg-[var(--hd-soft)] px-2.5 py-1 text-[12.5px] font-bold text-[var(--hd-ink-accent)]">
+                  {x.label}
+                </span>
+              ))}
+            </div>
+            {file.header.ignored.length > 0 && <p className={CARD_SUB}>Diabaikan: {file.header.ignored.join(", ")}</p>}
+          </div>
+
+          <Seg
+            id={`${uid}-mode`}
+            label="Cara memuat"
+            value={mode}
+            onChange={setMode}
+            options={[
+              { v: "merge", label: "Tambah & perbarui" },
+              { v: "replace", label: "Ganti semua barang" },
+            ]}
+          />
+          <p className="text-[13px] text-muted-foreground">
+            {mode === "merge"
+              ? "Barang dengan kode (atau nama) yang sama diperbarui, sisanya ditambahkan. Sel yang kosong tidak mengubah data lama."
+              : `Daftar barang di Stok diganti isi file. ${plan.removed} barang yang tidak ada di file dihapus. Riwayat transaksi dan laporan tetap aman.`}
+          </p>
+
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(92px,1fr))] gap-2">
+            {tiles.map((t) => (
+              <div key={t.label} className="rounded-xl bg-muted px-3 py-2.5">
+                <b className={`block text-[22px] font-extrabold tracking-[-0.03em] ${"warn" in t && t.warn ? "text-[var(--hd-rose)]" : ""}`}>{t.v}</b>
+                <span className="text-[12px] font-semibold text-muted-foreground">{t.label}</span>
+              </div>
+            ))}
+          </div>
+
+          {plan.sample.length > 0 && (
+            <ul className="grid gap-1 text-[13px]">
+              {plan.sample.map((p) => (
+                <li key={p.id + p.code} className="flex justify-between gap-3 border-b border-border pb-1 last:border-0">
+                  <span className="min-w-0 truncate font-semibold">{p.name}</span>
+                  <span className="flex-none text-muted-foreground">
+                    {rp(p.price)} · stok {p.stock} {p.unit}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {plan.guessedCat > 0 && (
+            <label className={FIELD_LABEL}>
+              Kategori untuk {plan.guessedCat} barang baru yang kategorinya kosong atau tidak dikenali
+              <select value={defCat} onChange={(e) => setDefCat(e.target.value as Cat)} className="hd-field">
+                {CATS.filter((c) => c.v !== "all").map((c) => (
+                  <option key={c.v} value={c.v}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {plan.noCost > 0 && (
+            <p className="flex items-start gap-2 rounded-xl bg-muted p-3 text-[13px] font-semibold">
+              <TriangleAlert className="mt-0.5 h-4 w-4 flex-none text-[var(--hd-rose)]" strokeWidth={2} aria-hidden="true" />
+              {plan.noCost} barang baru tanpa harga modal. Modalnya disamakan dengan harga jual (laba 0) sampai kamu isi di Stok.
+            </p>
+          )}
+          {plan.skipped.length > 0 && (
+            <div className="grid gap-1.5">
+              <button type="button" onClick={() => setShowSkips((v) => !v)} aria-expanded={showSkips} className="inline-flex items-center gap-1.5 justify-self-start text-[13px] font-bold text-[var(--hd-a700)]">
+                {showSkips ? <ChevronUp className="h-4 w-4" aria-hidden="true" /> : <ChevronDown className="h-4 w-4" aria-hidden="true" />}
+                {showSkips ? "Sembunyikan" : "Lihat"} {plan.skipped.length} baris yang dilewati
+              </button>
+              {showSkips && (
+                <ul className="max-h-40 overflow-y-auto rounded-xl bg-muted p-3 text-[13px]">
+                  {plan.skipped.map((s) => (
+                    <li key={s.line}>
+                      <b className="font-bold">Baris {s.line}:</b> {s.reason}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          <div className="mt-1.5 flex flex-wrap justify-end gap-2.5">
+            <button type="button" onClick={onClose} className={BTN_GHOST}>
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={count === 0}
+              onClick={() => {
+                const parts = [plan.added && `${plan.added} baru`, plan.updated && `${plan.updated} diperbarui`, plan.removed && `${plan.removed} dihapus`, plan.skipped.length && `${plan.skipped.length} dilewati`].filter(Boolean);
+                onApply(plan.next, `Data barang dimuat · ${parts.join(", ") || "tidak ada perubahan"}`);
+              }}
+              className={`${BTN_PRIMARY} disabled:cursor-not-allowed disabled:opacity-50`}
+            >
+              {mode === "replace" ? `Ganti dengan ${count} barang` : `Muat ${count} barang`}
+            </button>
+          </div>
+        </>
+      )}
+    </Modal>
+  );
+}
+
 interface SettingsProps {
   uid: string;
   store: StoreData;
@@ -4392,10 +4800,38 @@ interface SettingsProps {
   onSave: () => void;
   onImport: (data: Snapshot) => void;
   onClear: (withProducts: boolean, keepDebts: boolean) => void;
+  /** Stok minimum bawaan untuk barang baru dari file. */
+  defaultMin: number;
+  onImportProducts: (next: Product[], msg: string) => void;
+  toast: (msg: string) => void;
 }
 
-function SettingsView({ uid, store, themePick, onTheme, accentId, customAccent, onAccent, goal, onGoal, saveFailed, onSave, onImport, onClear }: SettingsProps) {
+function SettingsView({ uid, store, themePick, onTheme, accentId, customAccent, onAccent, goal, onGoal, saveFailed, onSave, onImport, onClear, defaultMin, onImportProducts, toast }: SettingsProps) {
   const swatchRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const goodsRef = useRef<HTMLInputElement>(null);
+  const goodsBtnRef = useRef<HTMLButtonElement>(null);
+  const [goods, setGoods] = useState<GoodsFile | null>(null);
+  const [goodsError, setGoodsError] = useState("");
+  const [goodsBusy, setGoodsBusy] = useState(false);
+  const readGoods = async (file: File) => {
+    setGoodsError("");
+    setGoodsBusy(true);
+    try {
+      const table = await readTable(file);
+      const header = findHeader(table.rows);
+      if (!header) throw new Error("Judul kolom tidak dikenali. Baris pertama harus berisi nama kolom, minimal Nama barang dan Harga jual. Unduh template untuk contohnya.");
+      if (!table.rows.slice(header.at + 1).some((r) => r.some((c) => c.trim()))) throw new Error("File ini tidak berisi barang di bawah judul kolom.");
+      setGoods({ name: file.name, table, header });
+    } catch (e) {
+      setGoodsError(e instanceof Error ? e.message : "File tidak bisa dibaca.");
+    } finally {
+      setGoodsBusy(false);
+    }
+  };
+  const closeGoods = useCallback(() => {
+    setGoods(null);
+    goodsBtnRef.current?.focus();
+  }, []);
   const fileRef = useRef<HTMLInputElement>(null);
   const importRef = useRef<HTMLButtonElement>(null);
   const [incoming, setIncoming] = useState<{ name: string; savedAt: Date; data: Snapshot } | null>(null);
@@ -4546,7 +4982,43 @@ function SettingsView({ uid, store, themePick, onTheme, accentId, customAccent, 
             </div>
           </motion.article>
 
-          <motion.article {...land(3)} className="hd-card" aria-labelledby={`${uid}-h-goal`}>
+          <motion.article {...land(3)} className="hd-card" aria-labelledby={`${uid}-h-goods`}>
+            <h2 id={`${uid}-h-goods`} className={CARD_TITLE}>
+              Data barang
+            </h2>
+            <p className={CARD_SUB}>Sudah punya daftar barang? Muat dari file TSV, CSV, atau Excel (.xlsx). Baris pertama berisi judul kolom: Nama barang dan Harga jual, lalu opsional Kode, Kategori, Satuan, Harga modal, Stok, dan Stok minimum.</p>
+            <div className="mt-4 flex flex-wrap gap-2.5">
+              <button ref={goodsBtnRef} type="button" disabled={goodsBusy} onClick={() => goodsRef.current?.click()} className={`${BTN_PRIMARY} flex-1 disabled:opacity-60`}>
+                <FileSpreadsheet className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" />
+                {goodsBusy ? "Membaca file…" : "Muat file barang"}
+              </button>
+              <button type="button" onClick={() => toast(`Diunduh: ${downloadProductsTsv(store.products)}${store.products.length ? ` (${store.products.length} barang sekarang)` : ""}`)} className={`${BTN_GHOST} flex-1`}>
+                <Download className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" />
+                {store.products.length ? "Unduh daftar (TSV)" : "Unduh template"}
+              </button>
+              <input
+                ref={goodsRef}
+                type="file"
+                accept=".tsv,.txt,.csv,.xlsx,.xlsm,text/tab-separated-values,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                className="hidden"
+                aria-label="Pilih file data barang"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (file) void readGoods(file);
+                }}
+              />
+            </div>
+            {goodsError && (
+              <p role="alert" className="mt-3 flex items-start gap-2 text-[13.5px] font-semibold text-[var(--hd-rose)]">
+                <TriangleAlert className="mt-0.5 h-4 w-4 flex-none" strokeWidth={2} aria-hidden="true" />
+                {goodsError}
+              </p>
+            )}
+            {store.products.length > 0 && <p className="mt-3 text-[12.5px] text-muted-foreground">Tips: unduh daftar, ubah di Excel (harga, stok, barang baru), lalu muat lagi. Barang dicocokkan lewat kode.</p>}
+          </motion.article>
+
+          <motion.article {...land(4)} className="hd-card" aria-labelledby={`${uid}-h-goal`}>
             <h2 id={`${uid}-h-goal`} className={CARD_TITLE}>
               Target omzet bulanan
             </h2>
@@ -4639,6 +5111,17 @@ function SettingsView({ uid, store, themePick, onTheme, accentId, customAccent, 
           </>
         )}
       </Modal>
+
+      <ImportProductsDialog
+        file={goods}
+        products={store.products}
+        defaultMin={defaultMin}
+        onClose={closeGoods}
+        onApply={(next, msg) => {
+          onImportProducts(next, msg);
+          closeGoods();
+        }}
+      />
     </div>
   );
 }
@@ -5150,6 +5633,13 @@ export default function SmartStore({
     setCart({});
     toast(`Data diganti · ${d.products.length} barang, ${d.sales.length} transaksi`);
   };
+  /* barang dari file TSV/CSV/Excel; keranjang dibuang untuk barang yang sudah tidak ada */
+  const importProducts = (next: Product[], msg: string) => {
+    setProducts(next);
+    const ids = new Set(next.map((p) => p.id));
+    setCart((c) => Object.fromEntries(Object.entries(c).filter(([id]) => ids.has(id))));
+    toast(msg);
+  };
   /* Target dan pengaturan peringatan stok tetap dipertahankan. Hutang yang belum dibayar bisa ikut disimpan. */
   const clearData = (withProducts: boolean, keepDebts: boolean) => {
     const kept = keepDebts ? sales.filter(isUnpaid) : [];
@@ -5482,6 +5972,9 @@ export default function SmartStore({
                     onSave={saveFile}
                     onImport={importFile}
                     onClear={clearData}
+                    defaultMin={alerts.defaultMin}
+                    onImportProducts={importProducts}
+                    toast={toast}
                   />
                 )}
               </motion.div>
