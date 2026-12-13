@@ -20,6 +20,7 @@ import {
 } from "react";
 import { AnimatePresence, MotionConfig, animate, motion, useMotionValue, useReducedMotion, useSpring } from "motion/react";
 import {
+  ArrowLeftRight,
   ArrowUpRight,
   Banknote,
   Bell,
@@ -187,16 +188,19 @@ interface Sale {
   voidedAt?: Date;
   /** Alasan batal (opsional). */
   voidReason?: string;
-  /** Riwayat retur. Barang yang diretur sudah dikurangi dari `lines` dan `total`. */
+  /** Riwayat retur dan tukar barang. Perubahannya sudah masuk ke `lines` dan `total`. */
   returns?: SaleReturn[];
 }
 
-/** Satu kali retur: barang yang dikembalikan pembeli. */
+/** Satu kali retur atau tukar barang: barang yang dikembalikan pembeli, dan (kalau tukar) barang yang diambil sebagai gantinya. */
 interface SaleReturn {
   at: Date;
+  /** Barang yang dikembalikan pembeli (boleh kosong kalau cuma menambah barang). */
   lines: SaleLine[];
-  /** Total yang dikembalikan ke pembeli (atau dipotong dari hutang). */
+  /** Nilai barang yang dikembalikan. */
   amount: number;
+  /** Barang pengganti atau tambahan yang diambil pembeli. Kosong/tidak ada berarti retur biasa. */
+  added?: SaleLine[];
   /** Barang masuk lagi ke stok (false: rusak/dibuang). */
   restock: boolean;
   reason?: string;
@@ -277,6 +281,19 @@ function makeCode(at: Date, taken: string[]): string {
 
 const lineOf = (p: Product, qty: number): SaleLine => ({ pid: p.id, name: p.name, qty, price: p.price, cost: p.cost, cat: p.cat });
 const totalOf = (lines: SaleLine[]) => lines.reduce((a, l) => a + l.qty * l.price, 0);
+/** Retur ini sebenarnya tukar/tambah barang. */
+const isSwap = (r: SaleReturn) => !!r.added?.length;
+/** Selisih tukar barang: positif = pembeli bayar tambahan, negatif = uang dikembalikan. */
+const swapDiff = (r: SaleReturn) => totalOf(r.added ?? []) - r.amount;
+const itemsText = (lines: SaleLine[]) => lines.map((l) => `${l.name} ×${l.qty}`).join(", ");
+/** Label perubahan transaksi untuk riwayat: Tukar, Tambah, atau Retur. */
+const fixTag = (s: Sale) => {
+  const rs = s.returns ?? [];
+  if (rs.some((r) => isSwap(r) && r.lines.length)) return "Tukar";
+  const added = rs.some(isSwap);
+  const returned = rs.some((r) => !isSwap(r));
+  return added && returned ? "Retur & tambah" : added ? "Tambah" : "Retur";
+};
 
 function seedSales(): Sale[] {
   const now = Date.now();
@@ -1013,8 +1030,8 @@ function KasirView({
                         <button
                           type="button"
                           onClick={() => onFix?.(s.id)}
-                          aria-label={`Transaksi ${s.code}, ${rp(s.total)}${s.voidedAt ? ", dibatalkan" : ""}. Buka batal / retur`}
-                          title="Batal / retur transaksi"
+                          aria-label={`Transaksi ${s.code}, ${rp(s.total)}${s.voidedAt ? ", dibatalkan" : ""}. Buka tukar, retur, atau batal`}
+                          title="Tukar, retur, atau batal transaksi"
                           className="-mx-2 grid w-[calc(100%+16px)] grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 rounded-[10px] px-2 py-2 text-left transition-colors hover:bg-muted"
                         >
                           <span className="grid h-8 w-8 place-items-center rounded-[9px] bg-muted text-muted-foreground" aria-hidden="true">
@@ -1040,7 +1057,7 @@ function KasirView({
                                   )}
                                   {s.returns?.length ? (
                                     <span className="ml-1.5 align-middle">
-                                      <Pill tone="amber">Retur</Pill>
+                                      <Pill tone="amber">{fixTag(s)}</Pill>
                                     </span>
                                   ) : null}
                                 </>
@@ -1702,14 +1719,15 @@ function Modal({ open, onClose, title, children, focusRef }: { open: boolean; on
   return (
     <AnimatePresence>
       {open && (
-        <motion.div className="fixed inset-0 z-[80] grid place-items-center overflow-y-auto p-4" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }}>
+        <motion.div className="fixed inset-0 z-[80] grid overflow-y-auto p-4" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }}>
           <button type="button" tabIndex={-1} aria-label="Tutup" className="fixed inset-0 cursor-default bg-[var(--hd-scrim)] backdrop-blur-[3px]" onClick={onClose} />
           <motion.div
             ref={boxRef}
             role="dialog"
             aria-modal="true"
             aria-labelledby={`${uid}-t`}
-            className="relative w-[min(500px,100%)] rounded-[18px] bg-card text-foreground shadow-[0_0_0_1px_var(--border),0_30px_80px_-20px_rgb(0_0_0/.45)]"
+            /* m-auto: di tengah kalau muat, dan bisa di-scroll dari atas kalau dialognya lebih tinggi dari layar */
+            className="relative m-auto w-[min(500px,100%)] rounded-[18px] bg-card text-foreground shadow-[0_0_0_1px_var(--border),0_30px_80px_-20px_rgb(0_0_0/.45)]"
             initial={{ opacity: 0, y: 14, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 8, scale: 0.98 }}
@@ -2101,53 +2119,142 @@ function DebtDialog({ open, sales, onClose, onPaid }: { open: boolean; sales: Sa
 
 /* ========================================================= BATAL & RETUR */
 
-type FixMode = "retur" | "batal";
+type FixMode = "tukar" | "retur" | "batal";
 const fmtFixStamp = new Intl.DateTimeFormat("id-ID", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
-/** Batalkan seluruh transaksi atau retur sebagian barang. */
+/** Tombol − angka + untuk jumlah di dialog ubah transaksi. */
+function QtyStepper({ n, max, name, what, set }: { n: number; max: number; name: string; what: string; set: (v: number) => void }) {
+  return (
+    <span className="flex items-center gap-1.5">
+      <button type="button" onClick={() => set(n - 1)} disabled={n <= 0} aria-label={`Kurangi ${what} ${name}`} className="grid h-8 w-8 place-items-center rounded-[9px] bg-muted hover:bg-[var(--hd-hair-strong)] disabled:opacity-40">
+        <Minus className="h-4 w-4" strokeWidth={2.2} aria-hidden="true" />
+      </button>
+      <input
+        type="number"
+        inputMode="numeric"
+        min={0}
+        max={max}
+        /* 0 tampil sebagai kolom kosong (placeholder), supaya mengetik ulang tidak jadi "03" */
+        value={n || ""}
+        placeholder="0"
+        onChange={(e) => set(Math.floor(Number(e.target.value) || 0))}
+        aria-label={`Jumlah ${what} ${name}`}
+        className="hd-field hd-num !h-8 !w-12 !px-1 text-center font-extrabold"
+      />
+      <button type="button" onClick={() => set(n + 1)} disabled={n >= max} aria-label={`Tambah ${what} ${name}`} className="grid h-8 w-8 place-items-center rounded-[9px] bg-muted hover:bg-[var(--hd-hair-strong)] disabled:opacity-40">
+        <Plus className="h-4 w-4" strokeWidth={2.2} aria-hidden="true" />
+      </button>
+    </span>
+  );
+}
+
+/** Tukar/tambah barang, retur sebagian barang, atau batalkan seluruh transaksi. */
 function FixDialog({
   sale,
+  products,
   onClose,
   onVoid,
   onReturn,
 }: {
   sale: Sale | null;
+  products: Product[];
   onClose: () => void;
   onVoid: (id: string, restock: boolean, reason: string) => void;
-  onReturn: (id: string, qty: Record<string, number>, restock: boolean, reason: string) => void;
+  onReturn: (id: string, qty: Record<string, number>, restock: boolean, reason: string, add?: Record<string, number>) => void;
 }) {
   const uid = useId();
-  const [mode, setMode] = useState<FixMode>("retur");
+  const [mode, setMode] = useState<FixMode>("tukar");
   const [qty, setQty] = useState<Record<string, number>>({});
+  const [add, setAdd] = useState<Record<string, number>>({});
+  const [find, setFind] = useState("");
   const [restock, setRestock] = useState(true);
   const [reason, setReason] = useState("");
   const saleId = sale?.id;
   useEffect(() => {
     if (!saleId) return;
-    setMode("retur");
+    setMode("tukar");
     setQty({});
+    setAdd({});
+    setFind("");
     setRestock(true);
     setReason("");
   }, [saleId]);
 
   const s = sale;
   const M = s ? METHODS.find((m) => m.v === s.method)! : null;
+  const swap = mode === "tukar";
   const back = s ? s.lines.map((l) => ({ l, n: Math.min(l.qty, qty[l.pid] ?? 0) })).filter((x) => x.n > 0) : [];
   const backTotal = back.reduce((a, x) => a + x.n * x.l.price, 0);
   const backCount = back.reduce((a, x) => a + x.n, 0);
+  const backOf = (pid: string) => back.find((x) => x.l.pid === pid)?.n ?? 0;
   const all = s ? back.length === s.lines.length && back.every((x) => x.n === x.l.qty) : false;
-  const amount = mode === "batal" ? (s?.total ?? 0) : backTotal;
+
+  /* barang pengganti/tambahan: harga ikut transaksi kalau barangnya sudah ada di sana */
+  const maxAdd = (p: Product) => p.stock + (restock ? backOf(p.id) : 0);
+  const priceIn = (p: Product) => s?.lines.find((l) => l.pid === p.id)?.price ?? p.price;
+  /* baris tetap tampil walau jumlahnya 0 (mis. sedang mengetik ulang), tapi hanya yang > 0 yang dihitung */
+  const rows = products.filter((p) => p.id in add).map((p) => ({ p, n: Math.min(maxAdd(p), add[p.id] ?? 0) }));
+  const picked = rows.filter((x) => x.n > 0);
+  const addTotal = picked.reduce((a, x) => a + x.n * priceIn(x.p), 0);
+  const addCount = picked.reduce((a, x) => a + x.n, 0);
+  const setAddN = (p: Product, v: number) => setAdd((a) => ({ ...a, [p.id]: Math.min(maxAdd(p), Math.max(0, v)) }));
+  const q = find.trim().toLowerCase();
+  const hits = q
+    ? products
+        .map((p) => ({ p, r: matchRank(p, q) }))
+        .filter((x) => x.r >= 0)
+        .sort((a, b) => a.r - b.r || a.p.name.localeCompare(b.p.name))
+        .slice(0, 5)
+        .map((x) => x.p)
+    : [];
+  const pick = (p: Product) => {
+    if (maxAdd(p) <= (add[p.id] ?? 0)) return;
+    setAddN(p, (add[p.id] ?? 0) + 1);
+    setFind("");
+  };
+
   const owes = s ? isUnpaid(s) : false;
-  const can = !!s && !s.voidedAt && (mode === "batal" ? s.lines.length > 0 : backCount > 0);
+  const diff = addTotal - backTotal;
+  const can = !!s && !s.voidedAt && (mode === "batal" ? s.lines.length > 0 : swap ? addCount > 0 : backCount > 0);
   const submit = () => {
     if (!s || !can) return;
     const why = reason.trim();
+    const backQty = Object.fromEntries(back.map((x) => [x.l.pid, x.n]));
     if (mode === "batal") onVoid(s.id, restock, why);
-    else onReturn(s.id, Object.fromEntries(back.map((x) => [x.l.pid, x.n])), restock, why);
+    else if (swap) onReturn(s.id, backQty, restock, why, Object.fromEntries(picked.map((x) => [x.p.id, x.n])));
+    else onReturn(s.id, backQty, restock, why);
   };
 
+  const returnList = (title: string) =>
+    s && (
+      <div className="grid gap-1.5">
+        <div className="flex items-center justify-between text-[13px] font-bold text-muted-foreground">
+          <span>{title}</span>
+          <button type="button" className={LINK_BTN} onClick={() => setQty(all ? {} : Object.fromEntries(s.lines.map((l) => [l.pid, l.qty])))}>
+            {all ? "Kosongkan" : "Pilih semua"}
+          </button>
+        </div>
+        <ul className="hd-scroll -mx-1 grid max-h-[min(30vh,260px)] gap-1.5 overflow-y-auto px-1">
+          {s.lines.map((l) => {
+            const n = Math.min(l.qty, qty[l.pid] ?? 0);
+            return (
+              <li key={l.pid} className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-xl px-3 py-2 shadow-[inset_0_0_0_1px_var(--border)] ${n ? "bg-[var(--hd-soft)]" : ""}`}>
+                <span className="min-w-0">
+                  <span className="block truncate text-sm font-bold">{l.name}</span>
+                  <span className="block text-xs text-[var(--hd-faint)]">
+                    dibeli {l.qty} × {rp(l.price)}
+                  </span>
+                </span>
+                <QtyStepper n={n} max={l.qty} name={l.name} what="retur" set={(v) => setQty((x) => ({ ...x, [l.pid]: Math.min(l.qty, Math.max(0, v)) }))} />
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    );
+
   return (
-    <Modal open={!!s} onClose={onClose} title="Batal / retur transaksi">
+    <Modal open={!!s} onClose={onClose} title="Ubah transaksi">
       {s && M && (
         <>
           <p className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 rounded-xl bg-muted px-3 py-2.5">
@@ -2177,67 +2284,101 @@ function FixDialog({
                 value={mode}
                 onChange={setMode}
                 options={[
-                  { v: "retur", label: "Retur sebagian barang" },
-                  { v: "batal", label: "Batalkan transaksi" },
+                  { v: "tukar", label: "Tukar / tambah" },
+                  { v: "retur", label: "Retur" },
+                  { v: "batal", label: "Batalkan" },
                 ]}
               />
 
-              {mode === "retur" ? (
-                <div className="grid gap-1.5">
-                  <div className="flex items-center justify-between text-[13px] font-bold text-muted-foreground">
-                    <span>Jumlah yang dikembalikan</span>
-                    <button type="button" className={LINK_BTN} onClick={() => setQty(all ? {} : Object.fromEntries(s.lines.map((l) => [l.pid, l.qty])))}>
-                      {all ? "Kosongkan" : "Pilih semua"}
-                    </button>
-                  </div>
-                  <ul className="hd-scroll -mx-1 grid max-h-[min(36vh,300px)] gap-1.5 overflow-y-auto px-1">
-                    {s.lines.map((l) => {
-                      const n = Math.min(l.qty, qty[l.pid] ?? 0);
-                      const set = (v: number) => setQty((q) => ({ ...q, [l.pid]: Math.min(l.qty, Math.max(0, v)) }));
-                      return (
-                        <li key={l.pid} className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-xl px-3 py-2 shadow-[inset_0_0_0_1px_var(--border)] ${n ? "bg-[var(--hd-soft)]" : ""}`}>
-                          <span className="min-w-0">
-                            <span className="block truncate text-sm font-bold">{l.name}</span>
-                            <span className="block text-xs text-[var(--hd-faint)]">
-                              dibeli {l.qty} × {rp(l.price)}
-                            </span>
-                          </span>
-                          <span className="flex items-center gap-1.5">
-                            <button type="button" onClick={() => set(n - 1)} disabled={n <= 0} aria-label={`Kurangi retur ${l.name}`} className="grid h-8 w-8 place-items-center rounded-[9px] bg-muted hover:bg-[var(--hd-hair-strong)] disabled:opacity-40">
-                              <Minus className="h-4 w-4" strokeWidth={2.2} aria-hidden="true" />
-                            </button>
-                            <input
-                              type="number"
-                              inputMode="numeric"
-                              min={0}
-                              max={l.qty}
-                              value={n}
-                              onChange={(e) => set(Math.floor(Number(e.target.value) || 0))}
-                              aria-label={`Jumlah retur ${l.name}`}
-                              className="hd-field hd-num !h-8 !w-12 !px-1 text-center font-extrabold"
-                            />
-                            <button type="button" onClick={() => set(n + 1)} disabled={n >= l.qty} aria-label={`Tambah retur ${l.name}`} className="grid h-8 w-8 place-items-center rounded-[9px] bg-muted hover:bg-[var(--hd-hair-strong)] disabled:opacity-40">
-                              <Plus className="h-4 w-4" strokeWidth={2.2} aria-hidden="true" />
-                            </button>
-                          </span>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-              ) : (
+              {mode === "batal" ? (
                 <p className="rounded-xl bg-muted px-3 py-2.5 text-[13.5px] text-muted-foreground">
                   Seluruh transaksi dihapus dari omzet, laba, dan laporan. Pakai ini kalau kasir salah input atau pembeli batal beli. Riwayatnya tetap terlihat dengan tanda <b className="text-[var(--hd-rose)]">Dibatalkan</b>.
                 </p>
+              ) : (
+                returnList(swap ? "Barang yang dikembalikan (boleh kosong)" : "Jumlah yang dikembalikan")
               )}
 
-              <label className="flex cursor-pointer items-start gap-3 rounded-xl bg-muted p-3">
-                <input type="checkbox" checked={restock} onChange={(e) => setRestock(e.target.checked)} className="mt-0.5 h-[18px] w-[18px] flex-none accent-[var(--hd-a700)]" />
-                <span>
-                  <b className="block text-[14px] font-bold">Barang kembali ke stok</b>
-                  <span className={CARD_SUB}>Matikan kalau barangnya rusak atau dibuang.</span>
-                </span>
-              </label>
+              {swap && (
+                <div className="grid gap-1.5">
+                  <label htmlFor={`${uid}-find`} className="text-[13px] font-bold text-muted-foreground">
+                    Barang pengganti / tambahan
+                  </label>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--hd-faint)]" strokeWidth={2} aria-hidden="true" />
+                    <input
+                      id={`${uid}-find`}
+                      type="search"
+                      value={find}
+                      onChange={(e) => setFind(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          const first = hits.find((p) => maxAdd(p) > (add[p.id] ?? 0));
+                          if (first) pick(first);
+                        } else if (e.key === "Escape" && find) {
+                          /* Esc hanya mengosongkan kolom cari; dialog (dan pilihan barangnya) tetap terbuka */
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setFind("");
+                        }
+                      }}
+                      placeholder="Cari nama atau kode, Enter untuk tambah"
+                      autoComplete="off"
+                      className="hd-field !pl-9"
+                    />
+                  </div>
+                  {q && (
+                    <ul className="grid gap-1" aria-label="Hasil cari barang">
+                      {hits.map((p) => {
+                        const left = maxAdd(p) - (add[p.id] ?? 0);
+                        return (
+                          <li key={p.id}>
+                            <button
+                              type="button"
+                              onClick={() => pick(p)}
+                              disabled={left <= 0}
+                              className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left hover:bg-muted disabled:opacity-45"
+                            >
+                              <CoMark co={productMark(p)} size={26} />
+                              <span className="min-w-0">
+                                <span className="block truncate text-[13.5px] font-bold">{p.name}</span>
+                                <span className="block text-xs text-[var(--hd-faint)]">{left > 0 ? `stok ${maxAdd(p)}` : "stok habis"}</span>
+                              </span>
+                              <b className="text-[13.5px]">{rp(priceIn(p))}</b>
+                            </button>
+                          </li>
+                        );
+                      })}
+                      {hits.length === 0 && <li className="px-2.5 py-1.5 text-[13px] text-[var(--hd-faint)]">Tidak ada barang dengan nama atau kode itu.</li>}
+                    </ul>
+                  )}
+                  {rows.length > 0 && (
+                    <ul className="grid gap-1.5">
+                      {rows.map(({ p, n }) => (
+                        <li key={p.id} className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-xl px-3 py-2 ${n ? "bg-[var(--hd-good-bg)]" : "shadow-[inset_0_0_0_1px_var(--border)]"}`}>
+                          <span className="min-w-0">
+                            <span className="block truncate text-sm font-bold">{p.name}</span>
+                            <span className="block text-xs text-muted-foreground">
+                              {n} × {rp(priceIn(p))} · stok {maxAdd(p)}
+                            </span>
+                          </span>
+                          <QtyStepper n={n} max={maxAdd(p)} name={p.name} what="barang baru" set={(v) => setAddN(p, v)} />
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              {(mode === "batal" || backCount > 0) && (
+                <label className="flex cursor-pointer items-start gap-3 rounded-xl bg-muted p-3">
+                  <input type="checkbox" checked={restock} onChange={(e) => setRestock(e.target.checked)} className="mt-0.5 h-[18px] w-[18px] flex-none accent-[var(--hd-a700)]" />
+                  <span>
+                    <b className="block text-[14px] font-bold">Barang kembali ke stok</b>
+                    <span className={CARD_SUB}>Matikan kalau barangnya rusak atau dibuang.</span>
+                  </span>
+                </label>
+              )}
               <label className={FIELD_LABEL}>
                 <span>
                   Alasan <span className="font-medium text-[var(--hd-faint)]">(opsional)</span>
@@ -2248,16 +2389,38 @@ function FixDialog({
                   onChange={(e) => setReason(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && submit()}
                   maxLength={60}
-                  placeholder={mode === "batal" ? "mis. salah input, pembeli batal" : "mis. kemasan rusak, salah ambil"}
+                  placeholder={mode === "batal" ? "mis. salah input, pembeli batal" : swap ? "mis. ganti rasa, salah ambil ukuran" : "mis. kemasan rusak, salah ambil"}
                   autoComplete="off"
                   className="hd-field"
                 />
               </label>
 
-              <p className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-sm ${amount ? "bg-[var(--hd-rose-bg)]" : "bg-muted"}`}>
-                <span className="font-semibold text-muted-foreground">{owes ? "Hutang berkurang" : "Uang dikembalikan"}</span>
-                <b className="text-base font-extrabold">{rp(amount)}</b>
-              </p>
+              {swap ? (
+                <div className="grid gap-1 rounded-xl bg-muted px-3 py-2.5 text-sm">
+                  <p className="flex justify-between gap-3 text-muted-foreground">
+                    <span>Barang dikembalikan</span>
+                    <span className="font-bold">−{rp(backTotal)}</span>
+                  </p>
+                  <p className="flex justify-between gap-3 text-muted-foreground">
+                    <span>Barang baru</span>
+                    <span className="font-bold">+{rp(addTotal)}</span>
+                  </p>
+                  <p className={`mt-1 flex items-center justify-between gap-3 rounded-lg px-2.5 py-2 ${diff > 0 ? "bg-[var(--hd-good-bg)]" : diff < 0 ? "bg-[var(--hd-rose-bg)]" : "bg-card"}`}>
+                    <span className="font-semibold text-muted-foreground">
+                      {diff === 0 ? "Selisih" : owes ? (diff > 0 ? "Hutang bertambah" : "Hutang berkurang") : diff > 0 ? "Pembeli bayar tambahan" : "Uang kembalian"}
+                    </span>
+                    <b className="text-base font-extrabold">{diff === 0 ? "Pas, tanpa selisih" : rp(Math.abs(diff))}</b>
+                  </p>
+                  <span className="text-xs text-[var(--hd-faint)]">
+                    Total transaksi jadi <b className="text-foreground">{rp(s.total + diff)}</b>
+                  </span>
+                </div>
+              ) : (
+                <p className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-sm ${(mode === "batal" ? s.total : backTotal) ? "bg-[var(--hd-rose-bg)]" : "bg-muted"}`}>
+                  <span className="font-semibold text-muted-foreground">{owes ? "Hutang berkurang" : "Uang dikembalikan"}</span>
+                  <b className="text-base font-extrabold">{rp(mode === "batal" ? s.total : backTotal)}</b>
+                </p>
+              )}
             </>
           )}
 
@@ -2272,8 +2435,8 @@ function FixDialog({
                 disabled={!can}
                 className={`${BTN} ${mode === "batal" ? "bg-[#b23333] text-white hover:bg-[#962828]" : "bg-[var(--hd-a700)] text-[var(--hd-on)] hover:bg-[var(--hd-a800)]"} disabled:cursor-not-allowed disabled:opacity-50`}
               >
-                <Undo2 className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" />
-                {mode === "batal" ? "Batalkan transaksi" : backCount ? `Retur ${backCount} barang` : "Pilih barang"}
+                {swap ? <ArrowLeftRight className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" /> : <Undo2 className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" />}
+                {mode === "batal" ? "Batalkan transaksi" : swap ? (addCount ? (backCount ? "Simpan tukar" : `Tambah ${addCount} barang`) : "Pilih barang baru") : backCount ? `Retur ${backCount} barang` : "Pilih barang"}
               </button>
             )}
           </div>
@@ -3583,7 +3746,7 @@ function HistoryCard({ sales, days, onFix }: { sales: Sale[]; days: number; onFi
               >
                 <span className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <span className={`font-mono text-[15px] font-extrabold tracking-[0.03em] ${s.voidedAt ? "text-[var(--hd-faint)] line-through" : ""}`}>{s.code}</span>
-                  {s.voidedAt ? <Pill tone="rose">Dibatalkan</Pill> : s.returns?.length ? <Pill tone="amber">Ada retur</Pill> : null}
+                  {s.voidedAt ? <Pill tone="rose">Dibatalkan</Pill> : s.returns?.length ? <Pill tone="amber">{`Ada ${fixTag(s).toLowerCase()}`}</Pill> : null}
                 </span>
                 <span className={`text-right text-[15px] font-extrabold lg:hidden ${s.voidedAt ? "text-[var(--hd-faint)] line-through" : ""}`}>{rp(s.total)}</span>
                 <span className="text-[13px] text-muted-foreground lg:text-sm lg:text-foreground">
@@ -3642,8 +3805,25 @@ function HistoryCard({ sales, days, onFix }: { sales: Sale[]; days: number; onFi
                       </p>
                       {s.returns?.map((r, k) => (
                         <p key={k} className="mt-2 rounded-lg bg-[var(--hd-amber-bg)] px-2.5 py-2 text-[13px] text-muted-foreground">
-                          <b className="text-[var(--hd-amber)]">Retur {fmtStamp.format(r.at)}, {fmtClock.format(r.at)}:</b> {r.lines.map((l) => `${l.name} ×${l.qty}`).join(", ")} · <b className="text-foreground">−{rp(r.amount)}</b>
-                          {r.reason ? ` · ${r.reason}` : ""} · {r.restock ? "stok dikembalikan" : "tidak masuk stok"}
+                          {isSwap(r) ? (
+                            <>
+                              <b className="text-[var(--hd-amber)]">
+                                {r.lines.length ? "Tukar" : "Tambah barang"} {fmtStamp.format(r.at)}, {fmtClock.format(r.at)}:
+                              </b>{" "}
+                              {r.lines.length ? `${itemsText(r.lines)} → ` : ""}
+                              {itemsText(r.added ?? [])} ·{" "}
+                              <b className="text-foreground">{swapDiff(r) === 0 ? "tanpa selisih" : `${swapDiff(r) > 0 ? "+" : "−"}${rp(Math.abs(swapDiff(r)))}`}</b>
+                            </>
+                          ) : (
+                            <>
+                              <b className="text-[var(--hd-amber)]">
+                                Retur {fmtStamp.format(r.at)}, {fmtClock.format(r.at)}:
+                              </b>{" "}
+                              {itemsText(r.lines)} · <b className="text-foreground">−{rp(r.amount)}</b>
+                            </>
+                          )}
+                          {r.reason ? ` · ${r.reason}` : ""}
+                          {r.lines.length ? ` · ${r.restock ? "stok dikembalikan" : "tidak masuk stok"}` : ""}
                         </p>
                       ))}
                       {s.voidedAt && (
@@ -3656,7 +3836,7 @@ function HistoryCard({ sales, days, onFix }: { sales: Sale[]; days: number; onFi
                         <div className="mt-2.5 flex justify-end">
                           <button type="button" onClick={() => onFix(s.id)} className={`${BTN_GHOST} h-9 rounded-[9px] px-3 text-[13px]`}>
                             <Undo2 className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-                            Batal / retur
+                            Tukar / retur / batal
                           </button>
                         </div>
                       )}
@@ -3910,8 +4090,18 @@ function parseBackup(text: string): { savedAt: Date; data: Snapshot } {
             s.returns === undefined
               ? undefined
               : list(s.returns, "data retur").map((r) => {
-                  const rl = saleLines(r.lines);
-                  return { at: date(r.at, "tanggal retur"), lines: rl, amount: totalOf(rl), restock: bool(r.restock, "data retur"), ...(typeof r.reason === "string" && r.reason.trim() ? { reason: r.reason } : {}) };
+                  const rl = r.lines === undefined ? [] : saleLines(r.lines);
+                  /* tukar barang: file sebelum 13 Des 2026 belum punya `added` */
+                  const added = r.added === undefined ? [] : saleLines(r.added);
+                  if (!rl.length && !added.length) bad("data retur");
+                  return {
+                    at: date(r.at, "tanggal retur"),
+                    lines: rl,
+                    amount: totalOf(rl),
+                    ...(added.length ? { added } : {}),
+                    restock: bool(r.restock, "data retur"),
+                    ...(typeof r.reason === "string" && r.reason.trim() ? { reason: r.reason } : {}),
+                  };
                 });
           return {
             id: str(s.id, "transaksi"),
@@ -4779,31 +4969,76 @@ export default function SmartStore({
     setFixId(null);
     toast(`Transaksi ${s.code} dibatalkan · ${refundNote(s, s.total)}${restock ? " · stok dikembalikan" : ""}`);
   };
-  const returnSale = (id: string, qty: Record<string, number>, restock: boolean, reason: string) => {
+  /** Kalimat soal selisih tukar barang. */
+  const diffNote = (s: Sale, diff: number) =>
+    diff === 0
+      ? "tanpa selisih"
+      : isUnpaid(s)
+        ? `hutang ${s.debt!.name} ${diff > 0 ? "bertambah" : "berkurang"} ${rp(Math.abs(diff))}`
+        : diff > 0
+          ? `pembeli bayar tambahan ${rp(diff)}`
+          : `kembalikan ${rp(-diff)} ke pembeli`;
+  /**
+   * Retur dan tukar/tambah barang. `back` = jumlah yang dikembalikan per barang, `add` = barang pengganti/tambahan.
+   * Barang baru yang sudah ada di transaksi memakai harga di transaksi itu; barang lain memakai harga sekarang.
+   */
+  const returnSale = (id: string, qty: Record<string, number>, restock: boolean, reason: string, add: Record<string, number> = {}) => {
     const s = sales.find((x) => x.id === id);
     if (!s || s.voidedAt) return;
     const back = s.lines.map((l) => ({ ...l, qty: Math.min(l.qty, Math.max(0, Math.floor(qty[l.pid] ?? 0))) })).filter((l) => l.qty > 0);
-    if (!back.length) return;
-    const left = s.lines.map((l) => ({ ...l, qty: l.qty - (back.find((b) => b.pid === l.pid)?.qty ?? 0) })).filter((l) => l.qty > 0);
-    const ret: SaleReturn = { at: new Date(), lines: back, amount: totalOf(back), restock, ...(reason ? { reason } : {}) };
-    const note = refundNote(s, ret.amount);
+    const backOf = (pid: string) => back.find((b) => b.pid === pid)?.qty ?? 0;
+    const added: SaleLine[] = [];
+    for (const [pid, raw] of Object.entries(add)) {
+      const n = Math.max(0, Math.floor(raw));
+      const p = products.find((x) => x.id === pid);
+      if (!n || !p) continue;
+      /* stok yang bisa diambil: stok sekarang + barang sama yang baru dikembalikan ke stok */
+      if (n > p.stock + (restock ? backOf(pid) : 0)) {
+        toast(`Stok ${p.name} tidak cukup (sisa ${p.stock})`);
+        return;
+      }
+      const old = s.lines.find((l) => l.pid === pid);
+      added.push(old ? { ...old, qty: n } : lineOf(p, n));
+    }
+    if (!back.length && !added.length) return;
+    const left = s.lines.map((l) => ({ ...l, qty: l.qty - backOf(l.pid) }));
+    for (const a of added) {
+      const l = left.find((x) => x.pid === a.pid);
+      if (l) l.qty += a.qty;
+      else left.push({ ...a });
+    }
+    const lines = left.filter((l) => l.qty > 0);
+    const ret: SaleReturn = { at: new Date(), lines: back, amount: totalOf(back), ...(added.length ? { added } : {}), restock, ...(reason ? { reason } : {}) };
+    const swap = isSwap(ret);
+    const note = swap ? diffNote(s, swapDiff(ret)) : refundNote(s, ret.amount);
     setSales((ss) =>
       ss.map((x) =>
         x.id === id
           ? {
               ...x,
-              lines: left,
-              total: totalOf(left),
+              lines,
+              total: totalOf(lines),
               returns: [...(x.returns ?? []), ret],
               /* semua barang dikembalikan: transaksinya dianggap batal */
-              ...(left.length ? {} : { voidedAt: ret.at, voidReason: reason || "Semua barang diretur" }),
+              ...(lines.length ? {} : { voidedAt: ret.at, voidReason: reason || "Semua barang diretur" }),
             }
           : x,
       ),
     );
-    if (restock) giveBack(back);
+    if (restock && back.length) giveBack(back);
+    if (added.length)
+      setProducts((ps) =>
+        ps.map((p) => {
+          const q = added.filter((l) => l.pid === p.id).reduce((a, l) => a + l.qty, 0);
+          return q ? { ...p, stock: Math.max(0, p.stock - q) } : p;
+        }),
+      );
     setFixId(null);
-    toast(`Retur ${s.code}: ${back.map((l) => `${l.name} ×${l.qty}`).join(", ")} · ${note}${restock ? " · stok dikembalikan" : ""}`);
+    toast(
+      swap
+        ? `${back.length ? "Tukar" : "Tambah barang"} ${s.code}: ${back.length ? `${itemsText(back)} → ` : ""}${itemsText(added)} · ${note}${restock && back.length ? " · stok dikembalikan" : ""}`
+        : `Retur ${s.code}: ${itemsText(back)} · ${note}${restock ? " · stok dikembalikan" : ""}`,
+    );
   };
   const closeProdDialog = useCallback(() => setProdDialog({ open: false, product: null }), []);
   const closeRestock = useCallback(() => setRestockFor(null), []);
@@ -5262,7 +5497,7 @@ export default function SmartStore({
         <ProductDialog open={prodDialog.open} product={prodDialog.product} products={products} defaultMin={alerts.defaultMin} onClose={closeProdDialog} onSave={saveProduct} onDelete={deleteProduct} />
         <RestockDialog product={restockFor} suggest={restockSuggest} onClose={closeRestock} onSave={restock} />
         <DebtDialog open={debtOpen} sales={sales} onClose={closeDebts} onPaid={setDebtPaid} />
-        <FixDialog sale={fixSale} onClose={closeFix} onVoid={voidSale} onReturn={returnSale} />
+        <FixDialog sale={fixSale} products={products} onClose={closeFix} onVoid={voidSale} onReturn={returnSale} />
 
         <div className="pointer-events-none fixed inset-x-0 bottom-[150px] z-[60] flex justify-center px-4 lg:bottom-6" aria-live="polite">
           <AnimatePresence>
