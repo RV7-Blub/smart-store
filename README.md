@@ -2,6 +2,8 @@
 
 Aplikasi kasir otomatis untuk mengatur keuangan toko. Setiap transaksi di kasir langsung mengurangi stok dan memperbarui omzet, laba, dan laporan.
 
+**Coba langsung:** https://rv7-blub.github.io/smart-store/
+
 ## Fitur
 
 - **Transaksi (halaman awal):** pilih produk per kategori, keranjang dengan batas stok, bayar Tunai (kembalian otomatis), QRIS, atau Transfer.
