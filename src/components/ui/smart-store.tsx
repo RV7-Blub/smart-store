@@ -18,6 +18,7 @@ import {
   type RefObject,
   type SetStateAction,
 } from "react";
+import { createPortal } from "react-dom";
 import { readTable, type Table } from "../../lib/read-table";
 import { AnimatePresence, MotionConfig, animate, motion, useMotionValue, useReducedMotion, useSpring } from "motion/react";
 import {
@@ -33,6 +34,7 @@ import {
   ChevronRight,
   ChevronUp,
   CircleCheck,
+  Copy,
   HandCoins,
   Landmark,
   LayoutDashboard,
@@ -45,10 +47,12 @@ import {
   PackagePlus,
   Pencil,
   Plus,
+  Printer,
   QrCode,
   Receipt,
   ScanSearch,
   Search,
+  Send,
   Settings as SettingsIcon,
   ShoppingCart,
   Sparkles,
@@ -184,6 +188,8 @@ interface Sale {
   lines: SaleLine[];
   total: number;
   method: PayMethod;
+  /** Uang tunai yang diterima kasir (untuk kembalian di struk). Transaksi lama dan non-tunai tidak punya. */
+  cash?: number;
   /** Hanya untuk transaksi hutang: siapa yang berhutang dan kapan dilunasi. */
   debt?: Debt;
   /** Waktu transaksi dibatalkan. Transaksi batal tidak dihitung di omzet, laba, maupun hutang. */
@@ -640,6 +646,7 @@ function KasirView({
   setCart,
   onCheckout,
   onFix,
+  onReceipt,
   pos = false,
   page = "katalog",
   onPos,
@@ -650,7 +657,9 @@ function KasirView({
   /** Isi keranjang (id barang → jumlah). Disimpan di komponen utama supaya tidak hilang saat pindah menu atau mode. */
   cart: Record<string, number>;
   setCart: Dispatch<SetStateAction<Record<string, number>>>;
-  onCheckout: (lines: SaleLine[], method: PayMethod, debt?: Debt) => { sale: Sale; warn: string | null };
+  onCheckout: (lines: SaleLine[], method: PayMethod, debt?: Debt, cash?: number) => { sale: Sale; warn: string | null };
+  /** Buka struk satu transaksi. */
+  onReceipt?: (id: string) => void;
   /** Buka dialog batal / retur untuk satu transaksi. */
   onFix?: (id: string) => void;
   /** Mode kasir: satu layar penuh hanya untuk transaksi (tanpa ringkasan & kartu manajemen). */
@@ -731,6 +740,7 @@ function KasirView({
   const items = today.reduce((a, s) => a + s.lines.reduce((b, l) => b + l.qty, 0), 0);
   const low = products.filter((p) => levelOf(p) !== "aman").sort((a, b) => a.stock - a.min - (b.stock - b.min));
   const recent = [...sales].reverse().slice(0, 5);
+  const lastSale = sales[sales.length - 1];
 
   const add = (p: Product) => {
     const inCart = cart[p.id] ?? 0;
@@ -804,6 +814,7 @@ function KasirView({
       lines.map((l) => lineOf(l.p, l.qty)),
       method,
       debt,
+      method === "tunai" ? paid : undefined,
     );
     const head = debt ? `Hutang ${debt.name} dicatat · ${sale.code} · ${rp(sale.total)}` : `Transaksi ${sale.code} berhasil · ${rp(sale.total)}`;
     ctx.toast(`${head}${method === "tunai" && change > 0 ? ` · kembali ${rp(change)}` : ""}${warn ? `. ⚠ ${warn}` : ""}`);
@@ -1344,6 +1355,12 @@ function KasirView({
                       : "Isi nama pembeli"
                     : `Bayar ${rp(total)}`}
             </motion.button>
+            {onReceipt && count === 0 && lastSale && (
+              <button type="button" onClick={() => onReceipt(lastSale.id)} className={`${LINK_BTN} -mt-1.5 inline-flex items-center justify-center gap-1.5 justify-self-center py-1`}>
+                <Printer className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+                Struk terakhir · <span className="font-mono">{lastSale.code}</span>
+              </button>
+            )}
           </div>
         </motion.aside>
       </div>
@@ -1690,7 +1707,7 @@ function StokView({
 }
 
 /** Kerangka dialog: latar gelap, Esc untuk menutup, fokus tetap di dalam dialog. */
-function Modal({ open, onClose, title, children, focusRef }: { open: boolean; onClose: () => void; title: string; children: ReactNode; focusRef?: RefObject<HTMLInputElement | null> }) {
+function Modal({ open, onClose, title, children, focusRef }: { open: boolean; onClose: () => void; title: string; children: ReactNode; focusRef?: RefObject<HTMLElement | null> }) {
   const uid = useId();
   const boxRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -2157,10 +2174,13 @@ function FixDialog({
   onClose,
   onVoid,
   onReturn,
+  onReceipt,
 }: {
   sale: Sale | null;
   products: Product[];
   onClose: () => void;
+  /** Buka struk transaksi ini. */
+  onReceipt?: (id: string) => void;
   onVoid: (id: string, restock: boolean, reason: string) => void;
   onReturn: (id: string, qty: Record<string, number>, restock: boolean, reason: string, add?: Record<string, number>) => void;
 }) {
@@ -2272,6 +2292,12 @@ function FixDialog({
             </span>
             <b className="text-right text-base font-extrabold">{rp(s.total)}</b>
           </p>
+          {onReceipt && (
+            <button type="button" onClick={() => onReceipt(s.id)} className={`${LINK_BTN} -mt-1.5 inline-flex items-center gap-1.5 justify-self-start`}>
+              <Printer className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+              Lihat / cetak struk
+            </button>
+          )}
 
           {s.voidedAt ? (
             <p className="rounded-xl bg-[var(--hd-rose-bg)] px-3 py-2.5 text-[13.5px] text-muted-foreground">
@@ -3419,7 +3445,7 @@ function LineChart({ data, fmtAxis, fmtVal, label }: { data: Series; fmtAxis: (v
   );
 }
 
-function ReportsView({ ctx, store, onFix }: { ctx: Ctx; store: StoreData; onFix: (id: string) => void }) {
+function ReportsView({ ctx, store, onFix, onReceipt }: { ctx: Ctx; store: StoreData; onFix: (id: string) => void; onReceipt?: (id: string) => void }) {
   const uid = useId();
   const [range, setRange] = useState<Range>("30");
   const [src, setSrc] = useState(0);
@@ -3665,7 +3691,7 @@ function ReportsView({ ctx, store, onFix }: { ctx: Ctx; store: StoreData; onFix:
           </ol>
         </motion.article>
 
-        <HistoryCard sales={store.sales} days={n} onFix={onFix} />
+        <HistoryCard sales={store.sales} days={n} onFix={onFix} onReceipt={onReceipt} />
       </div>
     </>
   );
@@ -3675,7 +3701,7 @@ const fmtStamp = new Intl.DateTimeFormat("id-ID", { weekday: "short", day: "nume
 const HISTORY_PAGE = 10;
 
 /** Riwayat belanja: setiap transaksi kasir, dibedakan dengan kode waktunya. */
-function HistoryCard({ sales, days, onFix }: { sales: Sale[]; days: number; onFix: (id: string) => void }) {
+function HistoryCard({ sales, days, onFix, onReceipt }: { sales: Sale[]; days: number; onFix: (id: string) => void; onReceipt?: (id: string) => void }) {
   const uid = useId();
   const [q, setQ] = useState("");
   const [open, setOpen] = useState<string | null>(null);
@@ -3834,12 +3860,20 @@ function HistoryCard({ sales, days, onFix }: { sales: Sale[]; days: number; onFi
                           {s.voidReason ? ` · ${s.voidReason}` : ""}. Tidak dihitung di omzet dan laba.
                         </p>
                       )}
-                      {!s.voidedAt && (
-                        <div className="mt-2.5 flex justify-end">
-                          <button type="button" onClick={() => onFix(s.id)} className={`${BTN_GHOST} h-9 rounded-[9px] px-3 text-[13px]`}>
-                            <Undo2 className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-                            Tukar / retur / batal
-                          </button>
+                      {(!s.voidedAt || onReceipt) && (
+                        <div className="mt-2.5 flex flex-wrap justify-end gap-2">
+                          {onReceipt && (
+                            <button type="button" onClick={() => onReceipt(s.id)} className={`${BTN_GHOST} h-9 rounded-[9px] px-3 text-[13px]`}>
+                              <Printer className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+                              Struk
+                            </button>
+                          )}
+                          {!s.voidedAt && (
+                            <button type="button" onClick={() => onFix(s.id)} className={`${BTN_GHOST} h-9 rounded-[9px] px-3 text-[13px]`}>
+                              <Undo2 className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+                              Tukar / retur / batal
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -3959,6 +3993,279 @@ function ExpenseDialog({ open, onClose, onSave }: { open: boolean; onClose: () =
   );
 }
 
+/* ================================================================ STRUK */
+
+/** Info toko di kepala & kaki struk. Ikut tersimpan di file data toko. */
+interface ShopInfo {
+  name: string;
+  address: string;
+  phone: string;
+  /** Pesan di bagian bawah struk. */
+  footer: string;
+}
+type Paper = "58" | "80";
+/** Pengaturan struk per perangkat, karena tiap perangkat bisa memakai printer yang berbeda. */
+interface ReceiptPrefs {
+  /** Lebar kertas printer thermal, dalam mm. */
+  paper: Paper;
+  /** Buka struk otomatis setelah bayar. */
+  auto: boolean;
+}
+const RECEIPT_KEY = "smartstore.receipt";
+const DEFAULT_FOOTER = "Terima kasih, selamat belanja kembali";
+const shopDefault = (name: string): ShopInfo => ({ name, address: "", phone: "", footer: DEFAULT_FOOTER });
+/** Info toko dari file/penyimpanan. Isian yang tidak ada atau bukan teks diisi bawaan, karena struk tidak boleh membuat file ditolak. */
+function shopOf(v: unknown): ShopInfo {
+  const o = v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  const txt = (x: unknown, max: number, def: string) => (typeof x === "string" ? x.slice(0, max) : def);
+  const d = shopDefault("Smart Store");
+  return { name: txt(o.name, 40, d.name), address: txt(o.address, 90, d.address), phone: txt(o.phone, 30, d.phone), footer: txt(o.footer, 90, d.footer) };
+}
+function savedReceiptPrefs(): ReceiptPrefs {
+  try {
+    const v = JSON.parse(localStorage.getItem(RECEIPT_KEY) ?? "{}") as { paper?: unknown; auto?: unknown } | null;
+    return { paper: v?.paper === "80" ? "80" : "58", auto: v?.auto !== false };
+  } catch {
+    return { paper: "58", auto: true };
+  }
+}
+
+const NUM0 = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 0 });
+const num0 = (v: number) => NUM0.format(Math.round(v));
+/** Rupiah tanpa spasi khusus (nbsp), supaya lebar baris struk tetap pas. */
+const rpTxt = (v: number) => rp(v).replace(/\s/g, " ");
+const fmtRcpt = new Intl.DateTimeFormat("id-ID", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+/** Karakter per baris: 32 untuk kertas 58 mm, 48 untuk 80 mm. */
+const receiptCols = (paper: Paper) => (paper === "80" ? 48 : 32);
+
+/** Pecah teks per kata supaya muat `w` karakter per baris. */
+function wrapText(text: string, w: number): string[] {
+  const out: string[] = [];
+  for (const para of text.split(/\r?\n/)) {
+    let line = "";
+    for (let word of para.trim().split(/\s+/).filter(Boolean)) {
+      while (word.length > w) {
+        if (line) out.push(line);
+        line = "";
+        out.push(word.slice(0, w));
+        word = word.slice(w);
+      }
+      if (!word) continue;
+      if (!line) line = word;
+      else if (line.length + 1 + word.length <= w) line += ` ${word}`;
+      else {
+        out.push(line);
+        line = word;
+      }
+    }
+    if (line) out.push(line);
+  }
+  return out;
+}
+const centerText = (s: string, w: number) => " ".repeat(Math.max(0, Math.floor((w - s.length) / 2))) + s;
+/** Teks kiri dan kanan dalam satu baris; kalau tidak muat, yang kanan turun ke baris sendiri. */
+const lrText = (l: string, r: string, w: number): string[] =>
+  l.length + r.length + 1 <= w ? [l + " ".repeat(w - l.length - r.length) + r] : [...wrapText(l, w), " ".repeat(Math.max(0, w - r.length)) + r];
+
+/** Isi struk sebagai baris teks lebar tetap: dipakai untuk cetak, pratinjau, dan WhatsApp. */
+function receiptLines(s: Sale, shop: ShopInfo, w: number): string[] {
+  const out: string[] = [];
+  const hr = "-".repeat(w);
+  const mid = (t: string) => wrapText(t, w).map((l) => centerText(l, w));
+  out.push(...mid((shop.name.trim() || "Toko").toUpperCase()));
+  if (shop.address.trim()) out.push(...mid(shop.address));
+  if (shop.phone.trim()) out.push(...mid(shop.phone));
+  out.push(hr);
+  if (s.voidedAt) out.push(centerText("*** DIBATALKAN ***", w));
+  out.push(...lrText("No", s.code, w), ...lrText("Waktu", fmtRcpt.format(s.at), w));
+  if (s.debt) out.push(...lrText("Pembeli", s.debt.name, w));
+  out.push(hr);
+  for (const l of s.lines) out.push(...wrapText(l.name, w), ...lrText(`  ${l.qty} x ${num0(l.price)}`, num0(l.qty * l.price), w));
+  if (!s.lines.length) out.push("(semua barang diretur)");
+  out.push(hr);
+  const items = s.lines.reduce((a, l) => a + l.qty, 0);
+  out.push(...lrText(`TOTAL (${items} item)`, rpTxt(s.total), w));
+  const M = METHODS.find((m) => m.v === s.method)!;
+  /* uang diterima & kembalian hanya cocok dengan transaksi aslinya, jadi tidak ditampilkan kalau sudah ada retur/tukar */
+  if (s.method === "tunai" && s.cash !== undefined && !s.returns?.length && !s.voidedAt) {
+    out.push(...lrText("Tunai", rpTxt(s.cash), w), ...lrText("Kembali", rpTxt(Math.max(0, s.cash - s.total)), w));
+  } else {
+    out.push(...lrText("Bayar", M.label, w));
+  }
+  if (s.debt && !s.voidedAt) out.push(...lrText("Status", s.debt.paidAt ? `Lunas ${fmtRcpt.format(s.debt.paidAt).split(",")[0]}` : "Belum bayar", w));
+  if (s.returns?.length) {
+    out.push(hr, "Perubahan:");
+    for (const r of s.returns) {
+      out.push(`${isSwap(r) ? (r.lines.length ? "Tukar" : "Tambah") : "Retur"} ${fmtRcpt.format(r.at)}`);
+      for (const l of r.lines) out.push(...lrText(`  - ${l.name} x${l.qty}`, `-${num0(l.qty * l.price)}`, w));
+      for (const l of r.added ?? []) out.push(...lrText(`  + ${l.name} x${l.qty}`, `+${num0(l.qty * l.price)}`, w));
+    }
+  }
+  if (s.voidedAt) out.push(hr, ...wrapText(`Dibatalkan ${fmtRcpt.format(s.voidedAt)}${s.voidReason ? `: ${s.voidReason}` : ""}`, w));
+  if (shop.footer.trim()) out.push(hr, ...mid(shop.footer));
+  return out;
+}
+
+/** Nomor HP pertama di catatan (mis. catatan hutang). */
+const phoneIn = (t?: string) => t?.match(/(?:\+?62|0)\s?8[\d\s-]{7,14}\d/)?.[0].trim() ?? "";
+/** 0812-3456-7890 / +62 812… / 812… → 628123456789. Kosong kalau bukan nomor HP yang masuk akal. */
+function waNumber(raw: string): string {
+  let d = raw.replace(/\D/g, "");
+  if (d.startsWith("0")) d = `62${d.slice(1)}`;
+  else if (d.startsWith("8")) d = `62${d}`;
+  return /^62\d{8,13}$/.test(d) ? d : "";
+}
+
+/** Struk untuk dicetak: hanya tampil saat print, ukuran halaman mengikuti lebar kertas dan panjang struk. */
+function ReceiptPrint({ lines, paper }: { lines: string[]; paper: Paper }) {
+  const width = Number(paper);
+  /* area cetak printer thermal: ±48 mm (kertas 58) dan ±72 mm (kertas 80) */
+  const pad = paper === "80" ? 4 : 5;
+  /* huruf monospace ±0,6 em per karakter → 2,5 mm muat 32 / 48 karakter */
+  const height = Math.ceil(lines.length * 2.5 * 1.3 + 14);
+  return createPortal(
+    <div className="ss-print" aria-hidden="true">
+      <style>{`@media screen{.ss-print{display:none!important}}
+@media print{@page{size:${width}mm ${height}mm;margin:0}html,body{background:#fff!important;margin:0!important}body>*:not(.ss-print){display:none!important}
+.ss-print{display:block!important;width:${width}mm;padding:4mm ${pad}mm 6mm;box-sizing:border-box}
+.ss-print pre{margin:0;font:700 2.5mm/1.3 ui-monospace,Menlo,Consolas,"Courier New",monospace;color:#000;white-space:pre}}`}</style>
+      <pre>{lines.join("\n")}</pre>
+    </div>,
+    document.body,
+  );
+}
+
+function ReceiptDialog({
+  sale,
+  shop,
+  prefs,
+  onClose,
+  onSettings,
+  toast,
+}: {
+  sale: Sale | null;
+  shop: ShopInfo;
+  prefs: ReceiptPrefs;
+  onClose: () => void;
+  /** Buka Settings untuk mengisi info toko. */
+  onSettings?: () => void;
+  toast: (msg: string) => void;
+}) {
+  const uid = useId();
+  const printRef = useRef<HTMLButtonElement>(null);
+  const [phone, setPhone] = useState("");
+  const saleId = sale?.id;
+  const debtNote = sale?.debt?.note;
+  useEffect(() => {
+    if (saleId) setPhone(phoneIn(debtNote));
+  }, [saleId, debtNote]);
+  /* setelah struk ditutup, fokus kembali ke tempat semula (mis. kolom cari cepat) */
+  useEffect(() => {
+    if (!saleId) return;
+    const prev = document.activeElement as HTMLElement | null;
+    return () => {
+      setTimeout(() => {
+        if (prev?.isConnected) prev.focus();
+      }, 0);
+    };
+  }, [saleId]);
+
+  const lines = sale ? receiptLines(sale, shop, receiptCols(prefs.paper)) : [];
+  const text = lines.join("\n");
+  const wa = waNumber(phone);
+  const phoneBad = phone.trim() !== "" && !wa;
+  const sendWa = () => {
+    if (phoneBad) return;
+    /* ``` membuat WhatsApp memakai huruf monospace, jadi kolomnya tetap rapi */
+    window.open(`https://wa.me/${wa}?text=${encodeURIComponent(`\`\`\`\n${text}\n\`\`\``)}`, "_blank", "noopener");
+  };
+  const copy = () =>
+    navigator.clipboard?.writeText(text).then(
+      () => toast("Teks struk disalin"),
+      () => toast("Gagal menyalin teks struk"),
+    ) ?? toast("Browser tidak mengizinkan menyalin");
+  const bare = !shop.address.trim() && !shop.phone.trim();
+
+  return (
+    <Modal open={!!sale} onClose={onClose} title="Struk transaksi" focusRef={printRef}>
+      {sale && (
+        <>
+          <div className="hd-scroll max-h-[min(44vh,420px)] overflow-auto rounded-xl bg-muted p-3">
+            <pre
+              aria-label={`Pratinjau struk ${sale.code}`}
+              className="mx-auto w-max rounded-md bg-white px-4 py-3.5 font-mono text-[12px] font-semibold leading-[1.35] text-[#111] shadow-[0_6px_18px_-10px_rgb(0_0_0/.45)]"
+            >
+              {text}
+            </pre>
+          </div>
+
+          <div className="grid gap-1.5">
+            <label htmlFor={`${uid}-wa`} className="text-[13px] font-bold text-muted-foreground">
+              No. WhatsApp pembeli <span className="font-medium text-[var(--hd-faint)]">(opsional)</span>
+            </label>
+            <div className="flex gap-2">
+              <input
+                id={`${uid}-wa`}
+                type="tel"
+                inputMode="tel"
+                placeholder="0812 3456 7890"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    sendWa();
+                  }
+                }}
+                autoComplete="off"
+                maxLength={20}
+                aria-invalid={phoneBad}
+                aria-describedby={`${uid}-wa-hint`}
+                className="hd-field min-w-0 flex-1"
+              />
+              <button type="button" onClick={sendWa} aria-disabled={phoneBad} className={`${BTN_GHOST} ${phoneBad ? "cursor-not-allowed opacity-60" : ""}`}>
+                <Send className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" />
+                Kirim WA
+              </button>
+            </div>
+            <p id={`${uid}-wa-hint`} className={`text-[12.5px] ${phoneBad ? "font-semibold text-[var(--hd-rose)]" : "text-muted-foreground"}`}>
+              {phoneBad ? "Nomor belum benar. Contoh: 0812 3456 7890." : "Kosongkan nomor untuk memilih kontak sendiri di WhatsApp."}
+            </p>
+          </div>
+
+          {bare && (
+            <p className="rounded-xl bg-[var(--hd-soft)] px-3 py-2.5 text-[13px] text-muted-foreground">
+              Alamat dan no. HP toko belum diisi.{" "}
+              {onSettings ? (
+                <button type="button" className={LINK_BTN} onClick={onSettings}>
+                  Isi di Settings → Struk
+                </button>
+              ) : (
+                "Isi di Settings → Struk."
+              )}
+            </p>
+          )}
+
+          <div className="mt-1 flex flex-wrap justify-end gap-2.5">
+            <button type="button" onClick={copy} className={`${BTN_GHOST} sm:mr-auto`}>
+              <Copy className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" />
+              Salin teks
+            </button>
+            <button type="button" onClick={onClose} className={BTN_GHOST}>
+              Tutup
+            </button>
+            <button ref={printRef} type="button" onClick={() => window.print()} className={BTN_PRIMARY}>
+              <Printer className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" />
+              Cetak ({prefs.paper} mm)
+            </button>
+          </div>
+          <ReceiptPrint lines={lines} paper={prefs.paper} />
+        </>
+      )}
+    </Modal>
+  );
+}
+
 /* ============================================================ FILE DATA */
 
 /** Semua data toko yang ikut disimpan ke file (warna & mode tampilan tetap milik perangkat). */
@@ -3970,6 +4277,8 @@ interface Snapshot {
   alerts: StockAlerts;
   /** Target omzet bulanan, dalam juta Rupiah. */
   goal: number;
+  /** Info toko untuk struk. */
+  shop: ShopInfo;
 }
 
 const BACKUP_APP = "smart-store";
@@ -4113,6 +4422,7 @@ function parseBackup(text: string): { savedAt: Date; data: Snapshot } {
             lines,
             total: totalOf(lines),
             method,
+            ...(method === "tunai" && typeof s.cash === "number" && Number.isFinite(s.cash) && s.cash >= 0 ? { cash: s.cash } : {}),
             ...(method === "hutang" ? { debt } : {}),
             ...(s.voidedAt === undefined || s.voidedAt === null ? {} : { voidedAt: date(s.voidedAt, "tanggal batal") }),
             ...(typeof s.voidReason === "string" && s.voidReason.trim() ? { voidReason: s.voidReason } : {}),
@@ -4151,6 +4461,8 @@ function parseBackup(text: string): { savedAt: Date; data: Snapshot } {
       ),
       alerts: { low: bool(al.low, "pengaturan stok"), out: bool(al.out, "pengaturan stok"), onSale: bool(al.onSale, "pengaturan stok"), defaultMin: num(al.defaultMin, "pengaturan stok") },
       goal: Math.min(GOAL_MAX, Math.max(GOAL_MIN, num(d.goal, "target omzet"))),
+      /* info toko: file sebelum fitur struk belum punya */
+      shop: shopOf(d.shop),
     },
   };
 }
@@ -4803,10 +5115,16 @@ interface SettingsProps {
   /** Stok minimum bawaan untuk barang baru dari file. */
   defaultMin: number;
   onImportProducts: (next: Product[], msg: string) => void;
+  shop: ShopInfo;
+  onShop: (patch: Partial<ShopInfo>) => void;
+  receiptPrefs: ReceiptPrefs;
+  onReceiptPrefs: (patch: Partial<ReceiptPrefs>) => void;
+  /** Buka struk transaksi terakhir sebagai contoh. */
+  onPreviewReceipt?: () => void;
   toast: (msg: string) => void;
 }
 
-function SettingsView({ uid, store, themePick, onTheme, accentId, customAccent, onAccent, goal, onGoal, saveFailed, onSave, onImport, onClear, defaultMin, onImportProducts, toast }: SettingsProps) {
+function SettingsView({ uid, store, themePick, onTheme, accentId, customAccent, onAccent, goal, onGoal, saveFailed, onSave, onImport, onClear, defaultMin, onImportProducts, shop, onShop, receiptPrefs, onReceiptPrefs, onPreviewReceipt, toast }: SettingsProps) {
   const swatchRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const goodsRef = useRef<HTMLInputElement>(null);
   const goodsBtnRef = useRef<HTMLButtonElement>(null);
@@ -5043,6 +5361,64 @@ function SettingsView({ uid, store, themePick, onTheme, accentId, customAccent, 
             </div>
           </motion.article>
         </div>
+
+        <motion.article {...land(5)} className="hd-card" aria-labelledby={`${uid}-h-rcpt`}>
+          <h2 id={`${uid}-h-rcpt`} className={CARD_TITLE}>
+            Struk
+          </h2>
+          <p className={CARD_SUB}>Info toko di bagian atas dan bawah struk. Ikut tersimpan di file data toko.</p>
+          <div className="mt-4 grid gap-3">
+            <label className={FIELD_LABEL}>
+              Nama toko
+              <input type="text" value={shop.name} maxLength={40} placeholder="Contoh: Toko Berkah" onChange={(e) => onShop({ name: e.target.value })} className="hd-field font-bold" />
+            </label>
+            <label className={FIELD_LABEL}>
+              <span>
+                Alamat <span className="font-medium text-[var(--hd-faint)]">(opsional)</span>
+              </span>
+              <input type="text" value={shop.address} maxLength={90} placeholder="Jl. Mawar No. 3, Bandung" onChange={(e) => onShop({ address: e.target.value })} className="hd-field" />
+            </label>
+            <label className={FIELD_LABEL}>
+              <span>
+                No. HP / WA toko <span className="font-medium text-[var(--hd-faint)]">(opsional)</span>
+              </span>
+              <input type="tel" inputMode="tel" value={shop.phone} maxLength={30} placeholder="0812 3456 7890" onChange={(e) => onShop({ phone: e.target.value })} className="hd-field" />
+            </label>
+            <label className={FIELD_LABEL}>
+              <span>
+                Pesan di bawah struk <span className="font-medium text-[var(--hd-faint)]">(opsional)</span>
+              </span>
+              <input type="text" value={shop.footer} maxLength={90} placeholder={DEFAULT_FOOTER} onChange={(e) => onShop({ footer: e.target.value })} className="hd-field" />
+            </label>
+          </div>
+
+          <p id={`${uid}-lbl-paper`} className="mb-2.5 mt-5 text-[13.5px] font-bold text-muted-foreground">
+            Lebar kertas printer <span className="font-medium text-[var(--hd-faint)]">(perangkat ini)</span>
+          </p>
+          <Seg
+            id={`${uid}-paper`}
+            label="Lebar kertas printer"
+            value={receiptPrefs.paper}
+            onChange={(paper) => onReceiptPrefs({ paper })}
+            options={[
+              { v: "58", label: "58 mm" },
+              { v: "80", label: "80 mm" },
+            ]}
+          />
+          <div className="mt-4 flex items-center justify-between gap-3 border-t border-border pt-4">
+            <span className="min-w-0">
+              <b className="block text-[14px] font-bold">Tampilkan struk setelah bayar</b>
+              <span className={CARD_SUB}>Mati: struk tetap bisa dibuka lewat “Struk terakhir” atau Riwayat transaksi.</span>
+            </span>
+            <Switch on={receiptPrefs.auto} label="Tampilkan struk setelah bayar" onChange={(auto) => onReceiptPrefs({ auto })} />
+          </div>
+          {onPreviewReceipt && (
+            <button type="button" onClick={onPreviewReceipt} className={`${BTN_GHOST} mt-4 w-full`}>
+              <Printer className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden="true" />
+              Lihat contoh struk
+            </button>
+          )}
+        </motion.article>
       </div>
 
       <Modal open={clearing} onClose={closeClear} title="Kosongkan data toko?">
@@ -5289,6 +5665,10 @@ export default function SmartStore({
   const [sales, setSales] = useState<Sale[]>(() => boot.data?.sales ?? seedSales());
   const [history, setHistory] = useState<DayStat[]>(() => boot.data?.history ?? seedHistory());
   const [expenses, setExpenses] = useState<Expense[]>(() => boot.data?.expenses ?? seedExpenses());
+  const [shop, setShop] = useState<ShopInfo>(() => boot.data?.shop ?? shopDefault(workspaceName));
+  /* struk: kertas & buka otomatis diingat per perangkat */
+  const [receiptPrefs, setReceiptPrefs] = useState<ReceiptPrefs>(savedReceiptPrefs);
+  const [receiptId, setReceiptId] = useState<string | null>(null);
   const [expDialog, setExpDialog] = useState(false);
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -5311,7 +5691,14 @@ export default function SmartStore({
   }, [toastMsg]);
 
   /* Data toko tersimpan otomatis di browser setiap kali berubah. Data contoh baru ikut tersimpan setelah perubahan pertama. */
-  const snap = useMemo<Snapshot>(() => ({ products, sales, history, expenses, alerts, goal }), [products, sales, history, expenses, alerts, goal]);
+  const snap = useMemo<Snapshot>(() => ({ products, sales, history, expenses, alerts, goal, shop }), [products, sales, history, expenses, alerts, goal, shop]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(RECEIPT_KEY, JSON.stringify(receiptPrefs));
+    } catch {
+      /* penyimpanan diblokir: pengaturan struk hanya berlaku sampai halaman ditutup */
+    }
+  }, [receiptPrefs]);
   const stored = useRef(snap);
   const [saveFailed, setSaveFailed] = useState(false);
   const applyData = useCallback((d: Snapshot) => {
@@ -5321,6 +5708,7 @@ export default function SmartStore({
     setExpenses(d.expenses);
     setAlerts(d.alerts);
     setGoalK(d.goal);
+    setShop(d.shop);
   }, []);
   useEffect(() => {
     if (sameData(stored.current, snap)) return;
@@ -5361,7 +5749,7 @@ export default function SmartStore({
   }, [applyData]);
 
   /* Satu transaksi: catat penjualan dan kurangi stok sekaligus. */
-  const checkout = (lines: SaleLine[], method: PayMethod, debt?: Debt): { sale: Sale; warn: string | null } => {
+  const checkout = (lines: SaleLine[], method: PayMethod, debt?: Debt, cash?: number): { sale: Sale; warn: string | null } => {
     const at = new Date();
     const sale: Sale = {
       id: `s${Date.now()}`,
@@ -5374,9 +5762,11 @@ export default function SmartStore({
       lines,
       total: totalOf(lines),
       method,
+      ...(method === "tunai" && cash !== undefined ? { cash } : {}),
       ...(method === "hutang" && debt ? { debt } : {}),
     };
     setSales((s) => [...s, sale]);
+    if (receiptPrefs.auto) setReceiptId(sale.id);
     setProducts((ps) =>
       ps.map((p) => {
         const l = lines.find((x) => x.pid === p.id);
@@ -5435,6 +5825,8 @@ export default function SmartStore({
   const [fixId, setFixId] = useState<string | null>(null);
   const fixSale = sales.find((s) => s.id === fixId) ?? null;
   const closeFix = useCallback(() => setFixId(null), []);
+  const receiptSale = sales.find((s) => s.id === receiptId) ?? null;
+  const closeReceipt = useCallback(() => setReceiptId(null), []);
   const giveBack = (lines: SaleLine[]) =>
     setProducts((ps) =>
       ps.map((p) => {
@@ -5927,7 +6319,7 @@ export default function SmartStore({
         {/* ---- mode kasir: produk + keranjang mengisi seluruh layar ---- */}
         {pos && (
           <main className="min-w-0 flex-1 px-3 pb-4 pt-3 lg:min-h-0 lg:overflow-hidden lg:px-5 lg:pb-5 lg:pt-4">
-            <KasirView ctx={ctx} products={products} sales={sales} cart={cart} setCart={setCart} onCheckout={checkout} pos page={posPage} />
+            <KasirView ctx={ctx} products={products} sales={sales} cart={cart} setCart={setCart} onCheckout={checkout} onReceipt={setReceiptId} pos page={posPage} />
           </main>
         )}
 
@@ -5942,7 +6334,7 @@ export default function SmartStore({
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0, y: 10, transition: { duration: 0.16, ease: "easeIn" } }}
               >
-                {view === "kasir" && <KasirView ctx={ctx} products={products} sales={sales} cart={cart} setCart={setCart} onCheckout={checkout} onFix={setFixId} onPos={enterPos} />}
+                {view === "kasir" && <KasirView ctx={ctx} products={products} sales={sales} cart={cart} setCart={setCart} onCheckout={checkout} onFix={setFixId} onReceipt={setReceiptId} onPos={enterPos} />}
                 {view === "stok" && (
                   <StokView
                     ctx={ctx}
@@ -5956,7 +6348,7 @@ export default function SmartStore({
                   />
                 )}
                 {view === "home" && <DashboardView ctx={ctx} store={store} restockAll={restockAll} onAddExpense={openExpense} onDebts={() => setDebtOpen(true)} />}
-                {view === "reports" && <ReportsView ctx={ctx} store={store} onFix={setFixId} />}
+                {view === "reports" && <ReportsView ctx={ctx} store={store} onFix={setFixId} onReceipt={setReceiptId} />}
                 {view === "settings" && (
                   <SettingsView
                     uid={uid}
@@ -5974,6 +6366,11 @@ export default function SmartStore({
                     onClear={clearData}
                     defaultMin={alerts.defaultMin}
                     onImportProducts={importProducts}
+                    shop={shop}
+                    onShop={(x) => setShop((v) => ({ ...v, ...x }))}
+                    receiptPrefs={receiptPrefs}
+                    onReceiptPrefs={(x) => setReceiptPrefs((v) => ({ ...v, ...x }))}
+                    onPreviewReceipt={sales.length ? () => setReceiptId(sales[sales.length - 1].id) : undefined}
                     toast={toast}
                   />
                 )}
@@ -5990,7 +6387,32 @@ export default function SmartStore({
         <ProductDialog open={prodDialog.open} product={prodDialog.product} products={products} defaultMin={alerts.defaultMin} onClose={closeProdDialog} onSave={saveProduct} onDelete={deleteProduct} />
         <RestockDialog product={restockFor} suggest={restockSuggest} onClose={closeRestock} onSave={restock} />
         <DebtDialog open={debtOpen} sales={sales} onClose={closeDebts} onPaid={setDebtPaid} />
-        <FixDialog sale={fixSale} products={products} onClose={closeFix} onVoid={voidSale} onReturn={returnSale} />
+        <FixDialog
+          sale={fixSale}
+          products={products}
+          onClose={closeFix}
+          onVoid={voidSale}
+          onReturn={returnSale}
+          onReceipt={(id) => {
+            setFixId(null);
+            setReceiptId(id);
+          }}
+        />
+        <ReceiptDialog
+          sale={receiptSale}
+          shop={shop}
+          prefs={receiptPrefs}
+          onClose={closeReceipt}
+          onSettings={
+            pos
+              ? undefined
+              : () => {
+                  setReceiptId(null);
+                  go("settings");
+                }
+          }
+          toast={toast}
+        />
 
         <div className="pointer-events-none fixed inset-x-0 bottom-[150px] z-[60] flex justify-center px-4 lg:bottom-6" aria-live="polite">
           <AnimatePresence>
