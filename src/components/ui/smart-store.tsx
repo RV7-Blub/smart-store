@@ -219,8 +219,15 @@ interface Debt {
   name: string;
   /** Catatan bebas: no. HP, janji bayar, dll. */
   note?: string;
-  /** Waktu dilunasi; kosong berarti belum bayar. */
+  /** Waktu dilunasi; kosong berarti belum lunas. */
   paidAt?: Date;
+  /** Cicilan yang sudah diterima, paling lama dulu. Hutang yang langsung dilunasi tidak punya. */
+  payments?: DebtPayment[];
+}
+
+interface DebtPayment {
+  at: Date;
+  amount: number;
 }
 
 const CATS: { v: CatFilter; label: string }[] = [
@@ -1065,7 +1072,7 @@ function KasirView({
                                 <>
                                   {s.debt && (
                                     <span className="ml-1.5 align-middle">
-                                      <Pill tone={s.debt.paidAt ? "good" : "rose"}>{s.debt.paidAt ? "Lunas" : "Belum bayar"}</Pill>
+                                      <Pill tone={debtStatus(s).tone}>{debtStatus(s).label}</Pill>
                                     </span>
                                   )}
                                   {s.returns?.length ? (
@@ -1322,10 +1329,10 @@ function KasirView({
                 <p className="rounded-xl bg-[var(--hd-rose-bg)] px-3 py-2.5 text-[13px] text-muted-foreground">
                   {owed.length ? (
                     <>
-                      <b className="text-foreground">{debtName.trim()}</b> masih punya {owed.length} hutang belum dibayar ({rp(owed.reduce((a, s) => a + s.total, 0))}).
+                      <b className="text-foreground">{debtName.trim()}</b> masih punya {owed.length} hutang belum lunas ({rp(sumLeft(owed))}).
                     </>
                   ) : (
-                    "Barang dibawa sekarang, bayar belakangan. Stok tetap berkurang. Tandai lunas di Beranda → Hutang pelanggan."
+                    "Barang dibawa sekarang, bayar belakangan. Stok tetap berkurang. Catat cicilan atau pelunasan di Beranda → Hutang pelanggan."
                   )}
                 </p>
               </div>
@@ -2020,13 +2027,79 @@ function RestockDialog({
 type DebtTab = "belum" | "lunas";
 const fmtDebtDay = new Intl.DateTimeFormat("id-ID", { weekday: "short", day: "numeric", month: "short" });
 
-/** Daftar transaksi hutang: tandai sudah bayar atau kembalikan ke belum bayar. */
-function DebtDialog({ open, sales, onClose, onPaid }: { open: boolean; sales: Sale[]; onClose: () => void; onPaid: (id: string, paid: boolean) => void }) {
+/** Isian cicilan untuk satu hutang. Jumlah yang melebihi sisa ditolak. */
+function InstallmentForm({ name, left, onCancel, onSave }: { name: string; left: number; onCancel: () => void; onSave: (amount: number) => void }) {
+  const uid = useId();
+  const inRef = useRef<HTMLInputElement>(null);
+  const [value, setValue] = useState("");
+  useEffect(() => inRef.current?.focus(), []);
+  const n = Number(value);
+  const over = n > left;
+  const ok = Number.isInteger(n) && n > 0 && !over;
+  return (
+    <form
+      className="col-span-2 grid gap-2 rounded-xl bg-muted p-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ok) onSave(n);
+      }}
+    >
+      <label className={FIELD_LABEL}>
+        Jumlah dibayar (Rp)
+        <input
+          ref={inRef}
+          type="number"
+          min={1}
+          step={1}
+          inputMode="numeric"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          placeholder="0"
+          aria-label={`Jumlah cicilan ${name}`}
+          aria-invalid={over}
+          aria-describedby={`${uid}-info`}
+          className="hd-field hd-num text-[16px] font-bold"
+        />
+      </label>
+      <p id={`${uid}-info`} aria-live="polite" className={`text-[12.5px] ${over ? "font-semibold text-[var(--hd-rose)]" : "text-muted-foreground"}`}>
+        {over ? `Melebihi sisa hutang (${rp(left)}).` : ok ? (n === left ? "Hutang ini jadi lunas." : `Sisa hutang jadi ${rp(left - n)}.`) : `Sisa hutang ${rp(left)}.`}
+      </p>
+      <div className="flex justify-end gap-2">
+        <button type="button" onClick={onCancel} className={`${BTN_GHOST} h-9 rounded-[9px] px-3 text-[13px]`}>
+          Tidak jadi
+        </button>
+        <button type="submit" disabled={!ok} className={`${BTN_PRIMARY} h-9 rounded-[9px] px-3 text-[13px] disabled:opacity-50`}>
+          Simpan cicilan
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/** Daftar transaksi hutang: catat cicilan, tandai sudah bayar, atau kembalikan ke belum bayar. */
+function DebtDialog({
+  open,
+  sales,
+  onClose,
+  onPaid,
+  onInstall,
+  onUndoInstall,
+}: {
+  open: boolean;
+  sales: Sale[];
+  onClose: () => void;
+  onPaid: (id: string, paid: boolean) => void;
+  onInstall: (id: string, amount: number) => void;
+  onUndoInstall: (id: string) => void;
+}) {
   const uid = useId();
   const [tab, setTab] = useState<DebtTab>("belum");
   const [q, setQ] = useState("");
+  /** Hutang yang isian cicilannya sedang terbuka. */
+  const [payId, setPayId] = useState<string | null>(null);
   useEffect(() => {
     if (!open) return;
+    setPayId(null);
     setTab("belum");
     setQ("");
   }, [open]);
@@ -2038,8 +2111,10 @@ function DebtDialog({ open, sales, onClose, onPaid }: { open: boolean; sales: Sa
   const shown = (tab === "belum" ? [...unpaid].sort((a, b) => a.at.getTime() - b.at.getTime()) : [...paid].sort((a, b) => b.debt!.paidAt!.getTime() - a.debt!.paidAt!.getTime())).filter(
     (s) => !needle || s.debt!.name.toLowerCase().includes(needle) || s.code.includes(needle),
   );
-  const owed = unpaid.reduce((a, s) => a + s.total, 0);
-  const shownTotal = shown.reduce((a, s) => a + s.total, 0);
+  const owed = sumLeft(unpaid);
+  /* uang yang sudah diterima: hutang lunas + cicilan dari hutang yang belum lunas */
+  const received = paid.reduce((a, s) => a + s.total, 0) + unpaid.reduce((a, s) => a + installed(s.debt), 0);
+  const shownTotal = tab === "belum" ? sumLeft(shown) : shown.reduce((a, s) => a + s.total, 0);
 
   return (
     <Modal open={open} onClose={onClose} title="Hutang pelanggan">
@@ -2049,8 +2124,8 @@ function DebtDialog({ open, sales, onClose, onPaid }: { open: boolean; sales: Sa
           <b className="block text-lg font-extrabold tracking-[-0.03em] text-[var(--hd-rose)]">{rp(owed)}</b>
         </p>
         <p className="rounded-xl bg-[var(--hd-good-bg)] px-3 py-2.5">
-          <span className="block text-[12.5px] font-semibold text-muted-foreground">Sudah dilunasi</span>
-          <b className="block text-lg font-extrabold tracking-[-0.03em] text-[var(--hd-good)]">{rp(paid.reduce((a, s) => a + s.total, 0))}</b>
+          <span className="block text-[12.5px] font-semibold text-muted-foreground">Sudah dibayar</span>
+          <b className="block text-lg font-extrabold tracking-[-0.03em] text-[var(--hd-good)]">{rp(received)}</b>
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2.5">
@@ -2091,9 +2166,41 @@ function DebtDialog({ open, sales, onClose, onPaid }: { open: boolean; sales: Sa
                     <span className="font-mono">{s.code}</span> · {fmtDebtDay.format(s.at)}, {fmtClock.format(s.at)}
                   </span>
                 </span>
-                <b className={`text-right text-[15px] font-extrabold ${d.paidAt ? "" : "text-[var(--hd-rose)]"}`}>{rp(s.total)}</b>
+                <b className={`text-right text-[15px] font-extrabold ${d.paidAt ? "" : "text-[var(--hd-rose)]"}`}>{rp(d.paidAt ? s.total : debtLeft(s))}</b>
                 <span className="col-span-2 -mt-1 block truncate text-xs text-muted-foreground">{s.lines.map((l) => `${l.name} ×${l.qty}`).join(", ")}</span>
                 {d.note && <span className="col-span-2 -mt-1.5 block text-xs italic text-muted-foreground">“{d.note}”</span>}
+                {!!d.payments?.length && (
+                  <div className="col-span-2 grid gap-1 rounded-lg bg-muted px-2.5 py-2 text-xs text-muted-foreground">
+                    <p className="flex justify-between gap-3">
+                      <span>Total hutang</span>
+                      <b className="text-foreground">{rp(s.total)}</b>
+                    </p>
+                    {d.payments.map((p, i) => (
+                      <p key={i} className="flex justify-between gap-3">
+                        <span>
+                          Cicilan {i + 1} · {fmtDebtDay.format(p.at)}, {fmtClock.format(p.at)}
+                        </span>
+                        <span className="font-bold text-[var(--hd-good)]">−{rp(p.amount)}</span>
+                      </p>
+                    ))}
+                    {!d.paidAt && (
+                      <button type="button" onClick={() => onUndoInstall(s.id)} className={`${LINK_BTN} justify-self-start text-xs`} aria-label={`Hapus cicilan terakhir ${d.name}`}>
+                        Hapus cicilan terakhir
+                      </button>
+                    )}
+                  </div>
+                )}
+                {payId === s.id && !d.paidAt ? (
+                  <InstallmentForm
+                    name={d.name}
+                    left={debtLeft(s)}
+                    onCancel={() => setPayId(null)}
+                    onSave={(n) => {
+                      onInstall(s.id, n);
+                      setPayId(null);
+                    }}
+                  />
+                ) : (
                 <span className="col-span-2 flex flex-wrap items-center justify-between gap-2">
                   {d.paidAt ? (
                     <>
@@ -2105,14 +2212,21 @@ function DebtDialog({ open, sales, onClose, onPaid }: { open: boolean; sales: Sa
                     </>
                   ) : (
                     <>
-                      <Pill tone="rose">Belum bayar</Pill>
-                      <button type="button" onClick={() => onPaid(s.id, true)} className={`${BTN_PRIMARY} h-9 rounded-[9px] px-3 text-[13px]`} aria-label={`Tandai hutang ${d.name} ${rp(s.total)} sudah bayar`}>
-                        <CircleCheck className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-                        Sudah bayar
-                      </button>
+                      <Pill tone={installed(d) ? "amber" : "rose"}>{installed(d) ? "Dicicil" : "Belum bayar"}</Pill>
+                      <span className="flex gap-2 max-sm:w-full">
+                        <button type="button" onClick={() => setPayId(s.id)} className={`${BTN_GHOST} h-9 rounded-[9px] px-3 text-[13px] max-sm:flex-1 max-sm:px-2`} aria-label={`Bayar sebagian hutang ${d.name}, sisa ${rp(debtLeft(s))}`}>
+                          <HandCoins className="h-4 w-4 max-sm:hidden" strokeWidth={2} aria-hidden="true" />
+                          Bayar sebagian
+                        </button>
+                        <button type="button" onClick={() => onPaid(s.id, true)} className={`${BTN_PRIMARY} h-9 rounded-[9px] px-3 text-[13px] max-sm:flex-1 max-sm:px-2`} aria-label={`Tandai hutang ${d.name} ${rp(debtLeft(s))} sudah bayar`}>
+                          <CircleCheck className="h-4 w-4 max-sm:hidden" strokeWidth={2} aria-hidden="true" />
+                          {installed(d) ? "Lunasi" : "Sudah bayar"}
+                        </button>
+                      </span>
                     </>
                   )}
                 </span>
+                )}
               </motion.li>
             );
           })}
@@ -2237,6 +2351,14 @@ function FixDialog({
 
   const owes = s ? isUnpaid(s) : false;
   const diff = addTotal - backTotal;
+  /* nilai transaksi yang turun: berapa yang memotong hutang, berapa uang cicilan yang dikembalikan */
+  const cut = s ? splitCut(s, mode === "batal" ? s.total : swap ? Math.max(0, -diff) : backTotal) : { debt: 0, cash: 0 };
+  const cutCash = owes && cut.cash > 0 && (
+    <p className="flex items-center justify-between gap-3 rounded-xl bg-[var(--hd-rose-bg)] px-3 py-2.5 text-sm">
+      <span className="font-semibold text-muted-foreground">Cicilan dikembalikan ke pembeli</span>
+      <b className="text-base font-extrabold">{rp(cut.cash)}</b>
+    </p>
+  );
   const can = !!s && !s.voidedAt && (mode === "batal" ? s.lines.length > 0 : swap ? addCount > 0 : backCount > 0);
   const submit = () => {
     if (!s || !can) return;
@@ -2287,7 +2409,7 @@ function FixDialog({
               <b className="block font-mono tracking-[0.02em]">{s.code}</b>
               <span className="block truncate text-xs text-muted-foreground">
                 {fmtFixStamp.format(s.at)} · {M.label}
-                {s.debt ? ` ${s.debt.name} (${s.debt.paidAt ? "lunas" : "belum bayar"})` : ""}
+                {s.debt ? ` ${s.debt.name} · ${debtStatus(s).label}` : ""}
               </span>
             </span>
             <b className="text-right text-base font-extrabold">{rp(s.total)}</b>
@@ -2437,7 +2559,7 @@ function FixDialog({
                     <span className="font-semibold text-muted-foreground">
                       {diff === 0 ? "Selisih" : owes ? (diff > 0 ? "Hutang bertambah" : "Hutang berkurang") : diff > 0 ? "Pembeli bayar tambahan" : "Uang kembalian"}
                     </span>
-                    <b className="text-base font-extrabold">{diff === 0 ? "Pas, tanpa selisih" : rp(Math.abs(diff))}</b>
+                    <b className="text-base font-extrabold">{diff === 0 ? "Pas, tanpa selisih" : rp(owes && diff < 0 ? cut.debt : Math.abs(diff))}</b>
                   </p>
                   <span className="text-xs text-[var(--hd-faint)]">
                     Total transaksi jadi <b className="text-foreground">{rp(s.total + diff)}</b>
@@ -2446,9 +2568,10 @@ function FixDialog({
               ) : (
                 <p className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-sm ${(mode === "batal" ? s.total : backTotal) ? "bg-[var(--hd-rose-bg)]" : "bg-muted"}`}>
                   <span className="font-semibold text-muted-foreground">{owes ? "Hutang berkurang" : "Uang dikembalikan"}</span>
-                  <b className="text-base font-extrabold">{rp(mode === "batal" ? s.total : backTotal)}</b>
+                  <b className="text-base font-extrabold">{rp(owes ? cut.debt : mode === "batal" ? s.total : backTotal)}</b>
                 </p>
               )}
+              {cutCash}
             </>
           )}
 
@@ -2525,6 +2648,36 @@ const METHOD_COLOR: Record<PayMethod, string> = { tunai: "var(--hd-cat-3)", qris
 const isLive = (s: Sale) => !s.voidedAt;
 /** Transaksi hutang yang belum dibayar. */
 const isUnpaid = (s: Sale) => isLive(s) && s.method === "hutang" && !!s.debt && !s.debt.paidAt;
+/** Jumlah cicilan yang sudah diterima. */
+const installed = (d: Debt | undefined) => (d?.payments ?? []).reduce((a, p) => a + p.amount, 0);
+/** Sisa hutang satu transaksi: total dikurangi cicilan. 0 kalau sudah lunas, batal, atau bukan hutang. */
+const debtLeft = (s: Sale) => (isUnpaid(s) ? Math.max(0, s.total - installed(s.debt)) : 0);
+const sumLeft = (sales: Sale[]) => sales.reduce((a, s) => a + debtLeft(s), 0);
+/** Label status hutang yang sama di kasir, laporan, dan dialog. */
+const debtStatus = (s: Sale): { tone: "good" | "amber" | "rose"; label: string } =>
+  s.debt?.paidAt ? { tone: "good", label: "Lunas" } : installed(s.debt) ? { tone: "amber", label: `Sisa ${rp(debtLeft(s))}` } : { tone: "rose", label: "Belum bayar" };
+/** Nilai transaksi turun sebesar `amount`: potong sisa hutang dulu, selebihnya uang cicilan yang dikembalikan ke pembeli. */
+const splitCut = (s: Sale, amount: number) => {
+  const debt = Math.min(debtLeft(s), amount);
+  return { debt, cash: amount - debt };
+};
+/**
+ * Cocokkan cicilan dengan total transaksi yang baru (setelah retur/tukar), supaya cicilan tidak pernah melebihi total:
+ * kelebihannya dianggap sudah dikembalikan, dan hutang yang cicilannya sudah menutup total menjadi lunas.
+ */
+function settleDebt(d: Debt, total: number, at: Date): Debt {
+  if (!d.payments?.length) return d;
+  const payments: DebtPayment[] = [];
+  let room = total;
+  for (const p of d.payments) {
+    const amount = Math.min(p.amount, room);
+    if (amount > 0) payments.push({ ...p, amount });
+    room -= amount;
+  }
+  /* sudah lunas lalu menambah barang: selisihnya dibayar saat itu juga */
+  if (d.paidAt && room > 0) payments.push({ at, amount: room });
+  return { ...d, payments, ...(d.paidAt || room <= 0 ? { paidAt: d.paidAt ?? at } : {}) };
+}
 
 /** Rata-rata unit terjual per hari, dasar data riwayat contoh. */
 const DAILY_BASE: Record<string, number> = { p1: 14, p2: 1.2, p3: 3, p4: 2.5, p5: 2, p6: 22, p7: 8, p8: 12, p9: 4, p10: 2, p11: 3, p12: 6, p13: 1.2, p14: 1.5, p15: 3, p16: 2.5 };
@@ -2744,13 +2897,13 @@ function DashboardView({
 
   /* hutang pelanggan yang belum dibayar, dikelompokkan per nama */
   const unpaid = store.sales.filter(isUnpaid);
-  const owedTotal = unpaid.reduce((a, s) => a + s.total, 0);
+  const owedTotal = sumLeft(unpaid);
   const paidCount = store.sales.filter((s) => isLive(s) && s.debt?.paidAt).length;
   const byName = [...unpaid.reduce((m, s) => {
     const k = s.debt!.name.toLowerCase();
     const r = m.get(k) ?? { name: s.debt!.name, n: 0, total: 0, since: s.at };
     r.n++;
-    r.total += s.total;
+    r.total += debtLeft(s);
     if (s.at < r.since) r.since = s.at;
     return m.set(k, r);
   }, new Map<string, { name: string; n: number; total: number; since: Date }>()).values()].sort((a, b) => b.total - a.total);
@@ -3786,7 +3939,7 @@ function HistoryCard({ sales, days, onFix, onReceipt }: { sales: Sale[]; days: n
                 <span className="hidden items-center gap-1.5 text-sm font-semibold lg:inline-flex">
                   <M.icon className="h-4 w-4 text-muted-foreground" strokeWidth={1.8} aria-hidden="true" />
                   {M.label}
-                  {s.debt && <span className={`h-2 w-2 rounded-full ${s.debt.paidAt ? "bg-[var(--hd-good)]" : "bg-[var(--hd-rose)]"}`} title={s.debt.paidAt ? "Lunas" : "Belum bayar"} />}
+                  {s.debt && <span className={`h-2 w-2 rounded-full ${{ good: "bg-[var(--hd-good)]", amber: "bg-[var(--hd-amber)]", rose: "bg-[var(--hd-rose)]" }[debtStatus(s).tone]}`} title={debtStatus(s).label} />}
                 </span>
                 <span className={`hidden text-right font-extrabold lg:block ${s.voidedAt ? "text-[var(--hd-faint)] line-through" : ""}`}>{rp(s.total)}</span>
                 <ChevronDown className={`hidden h-[18px] w-[18px] text-muted-foreground transition-transform lg:block ${isOpen ? "rotate-180" : ""}`} strokeWidth={2} aria-hidden="true" />
@@ -3822,7 +3975,7 @@ function HistoryCard({ sales, days, onFix, onReceipt }: { sales: Sale[]; days: n
                           {s.debt && (
                             <>
                               {" "}
-                              <b className="text-foreground">{s.debt.name}</b> ({s.debt.paidAt ? `lunas ${fmtDay.format(s.debt.paidAt)}` : "belum bayar"})
+                              <b className="text-foreground">{s.debt.name}</b> ({s.debt.paidAt ? `Lunas ${fmtDay.format(s.debt.paidAt)}` : s.voidedAt ? "Batal" : debtStatus(s).label})
                             </>
                           )}{" "}
                           · laba kotor <b className="text-[var(--hd-good)]">{rp(laba)}</b>
@@ -3831,6 +3984,11 @@ function HistoryCard({ sales, days, onFix, onReceipt }: { sales: Sale[]; days: n
                           Total <b className="text-foreground">{rp(s.total)}</b>
                         </span>
                       </p>
+                      {!!s.debt?.payments?.length && (
+                        <p className="mt-2 rounded-lg bg-[var(--hd-good-bg)] px-2.5 py-2 text-[13px] text-muted-foreground">
+                          <b className="text-[var(--hd-good)]">Cicilan:</b> {s.debt.payments.map((p) => `${fmtDay.format(p.at)} ${rp(p.amount)}`).join(" · ")}
+                        </p>
+                      )}
                       {s.returns?.map((r, k) => (
                         <p key={k} className="mt-2 rounded-lg bg-[var(--hd-amber-bg)] px-2.5 py-2 text-[13px] text-muted-foreground">
                           {isSwap(r) ? (
@@ -4092,7 +4250,11 @@ function receiptLines(s: Sale, shop: ShopInfo, w: number): string[] {
   } else {
     out.push(...lrText("Bayar", M.label, w));
   }
-  if (s.debt && !s.voidedAt) out.push(...lrText("Status", s.debt.paidAt ? `Lunas ${fmtRcpt.format(s.debt.paidAt).split(",")[0]}` : "Belum bayar", w));
+  if (s.debt?.payments?.length && !s.voidedAt) {
+    for (const p of s.debt.payments) out.push(...lrText(`Cicilan ${fmtRcpt.format(p.at).split(",")[0]}`, `-${num0(p.amount)}`, w));
+    if (!s.debt.paidAt) out.push(...lrText("Sisa hutang", rpTxt(debtLeft(s)), w));
+  }
+  if (s.debt && !s.voidedAt) out.push(...lrText("Status", s.debt.paidAt ? `Lunas ${fmtRcpt.format(s.debt.paidAt).split(",")[0]}` : installed(s.debt) ? "Belum lunas" : "Belum bayar", w));
   if (s.returns?.length) {
     out.push(hr, "Perubahan:");
     for (const r of s.returns) {
@@ -4359,6 +4521,8 @@ function parseBackup(text: string): { savedAt: Date; data: Snapshot } {
       name: str(o.name, "nama penghutang"),
       ...(typeof o.note === "string" && o.note.trim() ? { note: o.note } : {}),
       ...(o.paidAt !== undefined && o.paidAt !== null ? { paidAt: date(o.paidAt, "tanggal lunas") } : {}),
+      /* cicilan: file sebelum 26 Des 2026 belum punya */
+      ...(Array.isArray(o.payments) && o.payments.length ? { payments: list(o.payments, "data cicilan").map((p) => ({ at: date(p.at, "tanggal cicilan"), amount: num(p.amount, "jumlah cicilan") })) } : {}),
     };
   };
   const saleLines = (v: unknown): SaleLine[] =>
@@ -4423,7 +4587,7 @@ function parseBackup(text: string): { savedAt: Date; data: Snapshot } {
             total: totalOf(lines),
             method,
             ...(method === "tunai" && typeof s.cash === "number" && Number.isFinite(s.cash) && s.cash >= 0 ? { cash: s.cash } : {}),
-            ...(method === "hutang" ? { debt } : {}),
+            ...(method === "hutang" && debt ? { debt: s.voidedAt ? debt : settleDebt(debt, totalOf(lines), debt.payments?.at(-1)?.at ?? new Date()) } : {}),
             ...(s.voidedAt === undefined || s.voidedAt === null ? {} : { voidedAt: date(s.voidedAt, "tanggal batal") }),
             ...(typeof s.voidReason === "string" && s.voidReason.trim() ? { voidReason: s.voidReason } : {}),
             ...(returns?.length ? { returns } : {}),
@@ -5435,7 +5599,7 @@ function SettingsView({ uid, store, themePick, onTheme, accentId, customAccent, 
             <input type="checkbox" checked={keepDebts} onChange={(e) => setKeepDebts(e.target.checked)} className="mt-0.5 h-[18px] w-[18px] flex-none accent-[var(--hd-a700)]" />
             <span>
               <b className="block font-bold">
-                Simpan {unpaid.length} hutang yang belum dibayar ({rp(unpaid.reduce((a, s) => a + s.total, 0))})
+                Simpan {unpaid.length} hutang yang belum lunas ({rp(sumLeft(unpaid))})
               </b>
               <span className={CARD_SUB}>Kalau tidak dicentang, catatan siapa yang masih berhutang ikut terhapus.</span>
             </span>
@@ -5815,11 +5979,40 @@ export default function SmartStore({
   /* Hutang: tandai sudah bayar (lunas sekarang) atau kembalikan ke belum bayar. */
   const [debtOpen, setDebtOpen] = useState(false);
   const closeDebts = useCallback(() => setDebtOpen(false), []);
+  const updateDebt = (id: string, fn: (d: Debt, s: Sale) => Debt) => setSales((ss) => ss.map((x) => (x.id === id && x.debt ? { ...x, debt: fn(x.debt, x) } : x)));
   const setDebtPaid = (id: string, paid: boolean) => {
     const s = sales.find((x) => x.id === id);
     if (!s?.debt) return;
-    setSales((ss) => ss.map((x) => (x.id === id && x.debt ? { ...x, debt: paid ? { ...x.debt, paidAt: new Date() } : { name: x.debt.name, ...(x.debt.note ? { note: x.debt.note } : {}) } } : x)));
-    toast(paid ? `Hutang ${s.debt.name} ${rp(s.total)} lunas` : `Hutang ${s.debt.name} ${rp(s.total)} dikembalikan ke belum bayar`);
+    const at = new Date();
+    if (paid) {
+      /* sudah pernah dicicil: pelunasannya dicatat sebagai cicilan terakhir */
+      updateDebt(id, (d, x) => settleDebt({ ...d, paidAt: at }, x.total, at));
+      toast(`Hutang ${s.debt.name} ${rp(debtLeft(s))} lunas`);
+      return;
+    }
+    /* kembali ke belum lunas: pembayaran terakhir (yang melunasi) dihapus, cicilan sebelumnya tetap */
+    updateDebt(id, ({ paidAt: _paidAt, payments, ...d }) => (payments && payments.length > 1 ? { ...d, payments: payments.slice(0, -1) } : d));
+    toast(`Hutang ${s.debt.name} dikembalikan ke belum lunas`);
+  };
+  /** Terima cicilan. Yang melebihi sisa ditolak; sisa 0 langsung lunas. */
+  const addInstallment = (id: string, amount: number) => {
+    const s = sales.find((x) => x.id === id);
+    if (!s?.debt || !isUnpaid(s) || !Number.isInteger(amount) || amount <= 0) return;
+    const left = debtLeft(s) - amount;
+    if (left < 0) {
+      toast(`Cicilan melebihi sisa hutang (${rp(debtLeft(s))})`);
+      return;
+    }
+    const at = new Date();
+    updateDebt(id, (d, x) => settleDebt({ ...d, payments: [...(d.payments ?? []), { at, amount }] }, x.total, at));
+    toast(`Cicilan ${s.debt.name} ${rp(amount)} dicatat · ${left ? `sisa ${rp(left)}` : "lunas"}`);
+  };
+  const undoInstallment = (id: string) => {
+    const s = sales.find((x) => x.id === id);
+    const last = s?.debt?.payments?.at(-1);
+    if (!s?.debt || !last || !isUnpaid(s)) return;
+    updateDebt(id, ({ payments, ...d }) => (payments && payments.length > 1 ? { ...d, payments: payments.slice(0, -1) } : d));
+    toast(`Cicilan ${s.debt.name} ${rp(last.amount)} dihapus`);
   };
   /* Batal & retur transaksi. Stok dikembalikan (kalau dipilih), omzet & laba ikut berkurang karena dihitung dari isi transaksi. */
   const [fixId, setFixId] = useState<string | null>(null);
@@ -5835,7 +6028,10 @@ export default function SmartStore({
       }),
     );
   /** Kalimat soal uangnya: tunai/QRIS/transfer dikembalikan, hutang yang belum dibayar cukup dikurangi. */
-  const refundNote = (s: Sale, amount: number) => (isUnpaid(s) ? `hutang ${s.debt!.name} berkurang ${rp(amount)}` : `kembalikan ${rp(amount)} ke pembeli`);
+  const refundNote = (s: Sale, amount: number) => {
+    const { debt, cash } = splitCut(s, amount);
+    return [debt ? `hutang ${s.debt!.name} berkurang ${rp(debt)}` : "", cash || !debt ? `kembalikan ${rp(cash)} ke pembeli` : ""].filter(Boolean).join(" · ");
+  };
   const voidSale = (id: string, restock: boolean, reason: string) => {
     const s = sales.find((x) => x.id === id);
     if (!s || s.voidedAt) return;
@@ -5848,11 +6044,11 @@ export default function SmartStore({
   const diffNote = (s: Sale, diff: number) =>
     diff === 0
       ? "tanpa selisih"
-      : isUnpaid(s)
-        ? `hutang ${s.debt!.name} ${diff > 0 ? "bertambah" : "berkurang"} ${rp(Math.abs(diff))}`
-        : diff > 0
-          ? `pembeli bayar tambahan ${rp(diff)}`
-          : `kembalikan ${rp(-diff)} ke pembeli`;
+      : diff < 0
+        ? refundNote(s, -diff)
+        : isUnpaid(s)
+          ? `hutang ${s.debt!.name} bertambah ${rp(diff)}`
+          : `pembeli bayar tambahan ${rp(diff)}`;
   /**
    * Retur dan tukar/tambah barang. `back` = jumlah yang dikembalikan per barang, `add` = barang pengganti/tambahan.
    * Barang baru yang sudah ada di transaksi memakai harga di transaksi itu; barang lain memakai harga sekarang.
@@ -5893,6 +6089,7 @@ export default function SmartStore({
               ...x,
               lines,
               total: totalOf(lines),
+              ...(x.debt && lines.length ? { debt: settleDebt(x.debt, totalOf(lines), ret.at) } : {}),
               returns: [...(x.returns ?? []), ret],
               /* semua barang dikembalikan: transaksinya dianggap batal */
               ...(lines.length ? {} : { voidedAt: ret.at, voidReason: reason || "Semua barang diretur" }),
@@ -6386,7 +6583,7 @@ export default function SmartStore({
         <ExpenseDialog open={expDialog} onClose={closeExpense} onSave={saveExpense} />
         <ProductDialog open={prodDialog.open} product={prodDialog.product} products={products} defaultMin={alerts.defaultMin} onClose={closeProdDialog} onSave={saveProduct} onDelete={deleteProduct} />
         <RestockDialog product={restockFor} suggest={restockSuggest} onClose={closeRestock} onSave={restock} />
-        <DebtDialog open={debtOpen} sales={sales} onClose={closeDebts} onPaid={setDebtPaid} />
+        <DebtDialog open={debtOpen} sales={sales} onClose={closeDebts} onPaid={setDebtPaid} onInstall={addInstallment} onUndoInstall={undoInstallment} />
         <FixDialog
           sale={fixSale}
           products={products}
