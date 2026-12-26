@@ -2640,6 +2640,8 @@ const EXP_CATS: { v: ExpCat; label: string; c: string }[] = [
   { v: "listrik", label: "Listrik & air", c: "var(--hd-cat-4)" },
   { v: "operasional", label: "Operasional", c: "var(--hd-cat-3)" },
 ];
+/** Jumlah pengeluaran yang langsung tampil di Dashboard. */
+const EXP_SHOWN = 6;
 const expOf = (c: ExpCat) => EXP_CATS.find((e) => e.v === c) ?? EXP_CATS[0]!;
 
 const CAT_COLOR: Record<Cat, string> = { makanan: "var(--hd-cat-2)", minuman: "var(--hd-cat-1)", sembako: "var(--hd-cat-4)", rumah: "var(--hd-cat-3)" };
@@ -2881,6 +2883,7 @@ function DashboardView({
   store,
   restockAll,
   onAddExpense,
+  onEditExpense,
   onDebts,
 }: {
   ctx: Ctx;
@@ -2888,6 +2891,7 @@ function DashboardView({
   /** Saran restock bersama (sama dengan halaman Stok). */
   restockAll: RestockPlan[];
   onAddExpense: () => void;
+  onEditExpense: (e: Expense) => void;
   onDebts: () => void;
 }) {
   const uid = useId();
@@ -2925,6 +2929,8 @@ function DashboardView({
   /* pengeluaran & laba bersih */
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
   const exp = expenses.filter((e) => e.at >= monthStart).sort((a, b) => b.at.getTime() - a.at.getTime());
+  /* kartu menampilkan 6 terbaru; sisanya lewat tombol, supaya semuanya tetap bisa diubah */
+  const [allExp, setAllExp] = useState(false);
   const expTotal = exp.reduce((a, e) => a + e.amount, 0);
   const net = month.laba - expTotal;
   const labMax = Math.max(month.laba, expTotal, 1);
@@ -3328,28 +3334,40 @@ function DashboardView({
           </ul>
           <ul className="mt-3 grid">
             <AnimatePresence initial={false}>
-              {exp.slice(0, 6).map((e, i) => (
+              {(allExp ? exp : exp.slice(0, EXP_SHOWN)).map((e, i) => (
                 <motion.li
                   key={e.id}
                   layout
                   initial={{ opacity: 0, y: -8 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.4, ease: EASE }}
-                  className={`grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 py-2 ${i ? "border-t border-border" : ""}`}
+                  className={i ? "border-t border-border" : ""}
                 >
-                  <span className="h-8 w-1.5 rounded-full" style={{ background: expOf(e.cat).c }} aria-hidden="true" />
-                  <span className="min-w-0">
-                    <span className="block truncate text-sm font-bold">{e.label}</span>
-                    <span className="block text-xs text-[var(--hd-faint)]">
-                      {fmtDay.format(e.at)} · {expOf(e.cat).label}
+                  <button
+                    type="button"
+                    onClick={() => onEditExpense(e)}
+                    aria-label={`Ubah pengeluaran ${e.label}, ${rp(e.amount)}`}
+                    className="-mx-2 grid w-[calc(100%+16px)] grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 rounded-[10px] px-2 py-2 text-left transition-colors hover:bg-muted"
+                  >
+                    <span className="h-8 w-1.5 rounded-full" style={{ background: expOf(e.cat).c }} aria-hidden="true" />
+                    <span className="min-w-0">
+                      <span className="block truncate text-sm font-bold">{e.label}</span>
+                      <span className="block text-xs text-[var(--hd-faint)]">
+                        {fmtDay.format(e.at)} · {expOf(e.cat).label}
+                      </span>
                     </span>
-                  </span>
-                  <b className="text-right text-sm font-extrabold">{rp(e.amount)}</b>
+                    <b className="text-right text-sm font-extrabold">{rp(e.amount)}</b>
+                  </button>
                 </motion.li>
               ))}
             </AnimatePresence>
             {exp.length === 0 && <li className="text-[13.5px] text-[var(--hd-faint)]">Belum ada pengeluaran bulan ini.</li>}
           </ul>
+          {exp.length > EXP_SHOWN && (
+            <button type="button" onClick={() => setAllExp(!allExp)} aria-expanded={allExp} className={`${LINK_BTN} mt-2 justify-self-start self-start`}>
+              {allExp ? "Tampilkan 6 terbaru" : `Lihat ${exp.length - EXP_SHOWN} lainnya`}
+            </button>
+          )}
         </motion.article>
 
         {/* saran restock */}
@@ -4056,7 +4074,24 @@ function HistoryCard({ sales, days, onFix, onReceipt }: { sales: Sale[]; days: n
 
 /* ======================================================= CATAT PENGELUARAN */
 
-function ExpenseDialog({ open, onClose, onSave }: { open: boolean; onClose: () => void; onSave: (e: { label: string; amount: number; cat: ExpCat }) => void }) {
+function ExpenseDialog({
+  open,
+  expense,
+  onClose,
+  onSave,
+  onDelete,
+}: {
+  open: boolean;
+  /** null: catat pengeluaran baru. */
+  expense: Expense | null;
+  onClose: () => void;
+  onSave: (e: { label: string; amount: number; cat: ExpCat }) => void;
+  onDelete: () => void;
+}) {
+  const [confirmDel, setConfirmDel] = useState(false);
+  useEffect(() => {
+    if (open) setConfirmDel(false);
+  }, [open]);
   const uid = useId();
   const firstRef = useRef<HTMLInputElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -4110,22 +4145,22 @@ function ExpenseDialog({ open, onClose, onSave }: { open: boolean; onClose: () =
             exit={{ opacity: 0, y: 8, scale: 0.98 }}
             transition={{ duration: 0.35, ease: EASE }}
           >
-            <form onSubmit={submit} className="grid gap-3.5 p-6">
+            <form key={expense?.id ?? "new"} onSubmit={submit} className="grid gap-3.5 p-6">
               <h2 id={`${uid}-t`} className="text-xl font-extrabold tracking-[-0.035em]">
-                Catat pengeluaran
+                {expense ? "Ubah pengeluaran" : "Catat pengeluaran"}
               </h2>
               <label className="grid gap-1.5 text-[13px] font-bold text-muted-foreground">
                 Keterangan
-                <input ref={firstRef} name="label" required maxLength={50} placeholder="mis. Token listrik" className="hd-field" />
+                <input ref={firstRef} name="label" required maxLength={50} defaultValue={expense?.label} placeholder="mis. Token listrik" className="hd-field" />
               </label>
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="grid gap-1.5 text-[13px] font-bold text-muted-foreground">
                   Jumlah (Rp)
-                  <input name="amount" type="number" min={500} step={500} required inputMode="numeric" placeholder="0" className="hd-field hd-num" />
+                  <input name="amount" type="number" min={1} step={1} required defaultValue={expense?.amount} inputMode="numeric" placeholder="0" className="hd-field hd-num" />
                 </label>
                 <label className="grid gap-1.5 text-[13px] font-bold text-muted-foreground">
                   Kategori
-                  <select name="cat" defaultValue="operasional" className="hd-field">
+                  <select name="cat" defaultValue={expense?.cat ?? "operasional"} className="hd-field">
                     {EXP_CATS.map((c) => (
                       <option key={c.v} value={c.v}>
                         {c.label}
@@ -4134,8 +4169,18 @@ function ExpenseDialog({ open, onClose, onSave }: { open: boolean; onClose: () =
                   </select>
                 </label>
               </div>
-              <p className="text-[12.5px] text-[var(--hd-faint)]">Dicatat dengan tanggal hari ini dan langsung mengurangi laba bersih.</p>
+              <p className="text-[12.5px] text-[var(--hd-faint)]">{expense ? `Tanggalnya tetap ${fmtDay.format(expense.at)}. Laba bersih dihitung ulang otomatis.` : "Dicatat dengan tanggal hari ini dan langsung mengurangi laba bersih."}</p>
               <div className="mt-1.5 flex justify-end gap-2.5">
+                {expense && (
+                  <button
+                    type="button"
+                    onClick={() => (confirmDel ? onDelete() : setConfirmDel(true))}
+                    className={`${BTN} mr-auto px-3 ${confirmDel ? "bg-[var(--hd-rose)] text-white" : "text-[var(--hd-rose)] hover:bg-muted"}`}
+                  >
+                    <Trash2 className="h-[17px] w-[17px]" strokeWidth={1.9} aria-hidden="true" />
+                    {confirmDel ? "Yakin hapus?" : "Hapus"}
+                  </button>
+                )}
                 <button type="button" onClick={onClose} className={BTN_GHOST}>
                   Batal
                 </button>
@@ -5833,7 +5878,7 @@ export default function SmartStore({
   /* struk: kertas & buka otomatis diingat per perangkat */
   const [receiptPrefs, setReceiptPrefs] = useState<ReceiptPrefs>(savedReceiptPrefs);
   const [receiptId, setReceiptId] = useState<string | null>(null);
-  const [expDialog, setExpDialog] = useState(false);
+  const [expDialog, setExpDialog] = useState<{ open: boolean; expense: Expense | null }>({ open: false, expense: null });
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [trayOpen, setTrayOpen] = useState(false);
@@ -6027,6 +6072,12 @@ export default function SmartStore({
         return q ? { ...p, stock: p.stock + q } : p;
       }),
     );
+  /** Kalimat soal stok setelah retur/batal. Barang yang sudah dihapus dari Stok tidak punya stok untuk ditambah. */
+  const stockNote = (lines: SaleLine[]) => {
+    const gone = lines.filter((l) => !products.some((p) => p.id === l.pid)).map((l) => l.name);
+    if (!gone.length) return " · stok dikembalikan";
+    return ` · ${gone.length < lines.length ? "stok dikembalikan, kecuali" : "stok tidak bertambah:"} ${gone.join(", ")} sudah dihapus dari Stok`;
+  };
   /** Kalimat soal uangnya: tunai/QRIS/transfer dikembalikan, hutang yang belum dibayar cukup dikurangi. */
   const refundNote = (s: Sale, amount: number) => {
     const { debt, cash } = splitCut(s, amount);
@@ -6038,7 +6089,7 @@ export default function SmartStore({
     setSales((ss) => ss.map((x) => (x.id === id ? { ...x, voidedAt: new Date(), ...(reason ? { voidReason: reason } : {}) } : x)));
     if (restock) giveBack(s.lines);
     setFixId(null);
-    toast(`Transaksi ${s.code} dibatalkan · ${refundNote(s, s.total)}${restock ? " · stok dikembalikan" : ""}`);
+    toast(`Transaksi ${s.code} dibatalkan · ${refundNote(s, s.total)}${restock ? stockNote(s.lines) : ""}`);
   };
   /** Kalimat soal selisih tukar barang. */
   const diffNote = (s: Sale, diff: number) =>
@@ -6079,7 +6130,7 @@ export default function SmartStore({
       else left.push({ ...a });
     }
     const lines = left.filter((l) => l.qty > 0);
-    const ret: SaleReturn = { at: new Date(), lines: back, amount: totalOf(back), ...(added.length ? { added } : {}), restock, ...(reason ? { reason } : {}) };
+    const ret: SaleReturn = { at: new Date(), lines: back, amount: totalOf(back), ...(added.length ? { added } : {}), restock: restock && back.some((l) => products.some((p) => p.id === l.pid)), ...(reason ? { reason } : {}) };
     const swap = isSwap(ret);
     const note = swap ? diffNote(s, swapDiff(ret)) : refundNote(s, ret.amount);
     setSales((ss) =>
@@ -6108,8 +6159,8 @@ export default function SmartStore({
     setFixId(null);
     toast(
       swap
-        ? `${back.length ? "Tukar" : "Tambah barang"} ${s.code}: ${back.length ? `${itemsText(back)} → ` : ""}${itemsText(added)} · ${note}${restock && back.length ? " · stok dikembalikan" : ""}`
-        : `Retur ${s.code}: ${itemsText(back)} · ${note}${restock ? " · stok dikembalikan" : ""}`,
+        ? `${back.length ? "Tukar" : "Tambah barang"} ${s.code}: ${back.length ? `${itemsText(back)} → ` : ""}${itemsText(added)} · ${note}${restock && back.length ? stockNote(back) : ""}`
+        : `Retur ${s.code}: ${itemsText(back)} · ${note}${restock ? stockNote(back) : ""}`,
     );
   };
   const closeProdDialog = useCallback(() => setProdDialog({ open: false, product: null }), []);
@@ -6241,18 +6292,28 @@ export default function SmartStore({
     }
     toast(`${withProducts ? "Data dikosongkan. Tambah barang pertamamu di Stok." : "Data dikosongkan. Barang di Stok tetap ada."}${kept.length ? ` ${kept.length} hutang belum dibayar tetap disimpan.` : ""}`);
   };
-  const openExpense = () => {
+  const openExpense = (expense: Expense | null) => {
     newBtnFocus.current = document.activeElement as HTMLElement | null;
-    setExpDialog(true);
+    setExpDialog({ open: true, expense });
   };
   const closeExpense = useCallback(() => {
-    setExpDialog(false);
+    /* isinya dibiarkan sampai animasi tutup selesai */
+    setExpDialog((d) => ({ ...d, open: false }));
     newBtnFocus.current?.focus();
   }, []);
   const saveExpense = (x: { label: string; amount: number; cat: ExpCat }) => {
-    setExpenses((es) => [...es, { id: `e${Date.now()}`, ...x, at: new Date() }]);
+    const editing = expDialog.expense;
+    if (editing) setExpenses((es) => es.map((e) => (e.id === editing.id ? { ...e, ...x } : e)));
+    else setExpenses((es) => [...es, { id: `e${Date.now()}`, ...x, at: new Date() }]);
     closeExpense();
-    toast(`Pengeluaran dicatat · ${x.label}, ${rp(x.amount)}`);
+    toast(`Pengeluaran ${editing ? "diperbarui" : "dicatat"} · ${x.label}, ${rp(x.amount)}`);
+  };
+  const deleteExpense = () => {
+    const target = expDialog.expense;
+    if (!target) return;
+    setExpenses((es) => es.filter((e) => e.id !== target.id));
+    closeExpense();
+    toast(`Pengeluaran dihapus · ${target.label}, ${rp(target.amount)}`);
   };
 
   const onNavKey = (e: ReactKeyboardEvent<HTMLElement>, i: number) => {
@@ -6544,7 +6605,7 @@ export default function SmartStore({
                     restock={restockAll}
                   />
                 )}
-                {view === "home" && <DashboardView ctx={ctx} store={store} restockAll={restockAll} onAddExpense={openExpense} onDebts={() => setDebtOpen(true)} />}
+                {view === "home" && <DashboardView ctx={ctx} store={store} restockAll={restockAll} onAddExpense={() => openExpense(null)} onEditExpense={openExpense} onDebts={() => setDebtOpen(true)} />}
                 {view === "reports" && <ReportsView ctx={ctx} store={store} onFix={setFixId} onReceipt={setReceiptId} />}
                 {view === "settings" && (
                   <SettingsView
@@ -6580,7 +6641,7 @@ export default function SmartStore({
         {/* ---- ponsel & tablet: semua halaman di tab bar melayang ---- */}
         {!pos && <TabBar view={view} onGo={go} uid={uid} stokBadge={stockWarn.length} stokOut={stockOut} />}
 
-        <ExpenseDialog open={expDialog} onClose={closeExpense} onSave={saveExpense} />
+        <ExpenseDialog open={expDialog.open} expense={expDialog.expense} onClose={closeExpense} onSave={saveExpense} onDelete={deleteExpense} />
         <ProductDialog open={prodDialog.open} product={prodDialog.product} products={products} defaultMin={alerts.defaultMin} onClose={closeProdDialog} onSave={saveProduct} onDelete={deleteProduct} />
         <RestockDialog product={restockFor} suggest={restockSuggest} onClose={closeRestock} onSave={restock} />
         <DebtDialog open={debtOpen} sales={sales} onClose={closeDebts} onPaid={setDebtPaid} onInstall={addInstallment} onUndoInstall={undoInstallment} />
